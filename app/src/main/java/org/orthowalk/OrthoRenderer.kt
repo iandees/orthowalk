@@ -25,12 +25,16 @@ import java.nio.ByteOrder
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.acos
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sqrt
 import org.json.JSONObject
 
-data class SelectedPin(val name: String, val views: Int, val sigma: Float, val canUndo: Boolean)
+/** [bearings] are clockwise from the top of the map, from the pin towards each viewpoint. */
+data class SelectedPin(
+    val name: String, val icon: Int, val sigma: Float, val canUndo: Boolean, val bearings: List<Float>,
+)
 
 data class Status(
     val message: String, val good: Boolean, val squareMeters: Float, val frames: Int,
@@ -287,7 +291,7 @@ class OrthoRenderer(
 
     override fun onDrawFrame(gl: GL10?) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
-        glClearColor(0.09f, 0.11f, 0.13f, 1f)
+        glClearColor(0.835f, 0.847f, 0.835f, 1f)
         glClear(GL_COLOR_BUFFER_BIT)
         val session = session ?: return
         session.setCameraTextureName(cameraTexture)
@@ -336,12 +340,12 @@ class OrthoRenderer(
         } else if (recording && store != null) {
             message = "Capturing"
             if (blur > MAX_BLUR) {
-                message = "Slow down: image is blurring"; good = false
+                message = "Slow down, photos are blurring"; good = false
             } else if (depth != null) {
-                if (!capture(frame, pose, shot, depth, store)) { message = "Too dark: is the lens covered?"; good = false }
+                if (!capture(frame, pose, shot, depth, store)) { message = "Too dark. Check the lens isn't covered"; good = false }
             } else if (now - lastDepth > DEPTH_TIMEOUT) {
                 // Better a flat projection than nothing, but objects will smear.
-                message = "No depth here: raised objects will smear"; good = false
+                message = "No depth here, raised objects will smear"; good = false
                 if (fresh) capture(frame, pose, shot, null, store)
             }
         }
@@ -586,12 +590,12 @@ class OrthoRenderer(
         mosaic.draw(mapMatrix, Plane(0f, 0f, 0f), tint = false)
         val skip = maxOf(0, trail.size - 4096 * 2)
         val path = FloatArray(trail.size - skip) { trail[skip + it] }
-        drawLine(path, path.size, GL_LINE_STRIP, 0.3f, 0.75f, 1f)
+        drawLine(path, path.size, GL_LINE_STRIP, 0.04f, 0.38f, 0.72f)
         if (shot != null) {
             val corners = listOf(0f to 0f, shot.width to 0f, shot.width to shot.height, 0f to shot.height)
                 .mapNotNull { (u, v) -> shot.groundAt(u, v) }
             if (corners.size == 4) {
-                drawLine(FloatArray(8) { corners[it / 2][it % 2] }, 8, GL_LINE_LOOP, 1f, 0.72f, 0.3f)
+                drawLine(FloatArray(8) { corners[it / 2][it % 2] }, 8, GL_LINE_LOOP, 0.04f, 0.38f, 0.72f)
             }
         }
         glDisable(GL_SCISSOR_TEST)
@@ -610,22 +614,31 @@ class OrthoRenderer(
         glDisableVertexAttribArray(0)
     }
 
+    private fun describe(pin: Pin): SelectedPin {
+        // Undo the map's separate x and y scales so angles come out true.
+        val sx = hypot(mapMatrix[0], mapMatrix[8]); val sy = hypot(mapMatrix[1], mapMatrix[9])
+        val bearings = if (sx == 0f) emptyList() else pin.viewpoints.map { (x, z) ->
+            atan2((mapMatrix[0] * x + mapMatrix[8] * z) / sx, (mapMatrix[1] * x + mapMatrix[9] * z) / sy)
+        }
+        return SelectedPin("${pin.type.label} ${pin.id}", iconFor(pin.type), pin.fix.sigma, pin.canUndo, bearings)
+    }
+
     private fun report(message: String, good: Boolean) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastStatus < 200) return
         lastStatus = now
         onStatus(Status(
             message, good, mosaic.coveredSquareMeters, frameCount, pins.size,
-            selected?.let { SelectedPin("${it.type.label} ${it.id}", it.views, it.fix.sigma, it.canUndo) },
+            selected?.let(::describe),
         ))
     }
 
     private fun trackingMessage(camera: Camera) = when (camera.trackingFailureReason) {
-        TrackingFailureReason.INSUFFICIENT_LIGHT -> "Too dark to track"
-        TrackingFailureReason.EXCESSIVE_MOTION -> "Moving too fast to track"
-        TrackingFailureReason.INSUFFICIENT_FEATURES -> "Not enough texture to track here"
+        TrackingFailureReason.INSUFFICIENT_LIGHT -> "Too dark. Find more light"
+        TrackingFailureReason.EXCESSIVE_MOTION -> "Slow down to keep tracking"
+        TrackingFailureReason.INSUFFICIENT_FEATURES -> "Surface too plain. Point at something with texture"
         TrackingFailureReason.CAMERA_UNAVAILABLE -> "Camera unavailable"
-        else -> "Starting tracking: move the phone slowly"
+        else -> "Move the phone slowly to start tracking"
     }
 
     companion object {
@@ -666,12 +679,12 @@ void main() {
   float r = length(p);
   if (r > 1.0) discard;
   if (uActive == 1) {
-    bool ring = r > 0.78;
-    bool hair = min(abs(p.x), abs(p.y)) < 0.05 && r > 0.15;
-    if (!ring && !hair) discard;
-    outColor = vec4(1.0, 0.85, 0.2, 1.0);
+    // Pink lines edged in white, so they show on any surface.
+    float off = min(abs(r - 0.82), r > 0.18 && r < 0.82 ? min(abs(p.x), abs(p.y)) : 1.0);
+    if (off > 0.12) discard;
+    outColor = off < 0.06 ? vec4(0.79, 0.06, 0.37, 1.0) : vec4(1.0);
   } else {
-    outColor = r > 0.7 ? vec4(0.05, 0.05, 0.05, 0.9) : vec4(0.95, 0.25, 0.55, 1.0);
+    outColor = r > 0.7 ? vec4(1.0) : vec4(0.79, 0.06, 0.37, 1.0);
   }
 }"""
         const val LINE = """#version 300 es

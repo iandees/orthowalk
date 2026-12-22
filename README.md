@@ -4,14 +4,14 @@ Android app that builds a live orthomosaic of the ground as you walk, for tracin
 
 ## Use
 
-1. Tap **Start capture** and hold the phone out, tilted 30-45° forward of straight down. That covers
+1. Tap the pink button and hold the phone out, tilted 30-45° forward of straight down. That covers
    a wider strip than pointing straight down and keeps your feet out of the picture.
 2. Walk slowly. The top view tints captured ground (orange = oblique view, green = good view). The
    bottom view is the mosaic itself, heading up; pinch to zoom.
-3. Optional: tap either view to drop a pin (tree, building corner, path point...). For distant things,
+3. Optional: choose a pin type at the bottom left, then tap either view to drop a pin (tree, building corner, path point...). For distant things,
    step sideways and drag the pin back onto the target in the camera view; each sighting from a new
    angle narrows the position. Dragging in the map view places it directly.
-4. **Finish & export** writes a GeoTIFF (EPSG:3857, 1 cm/px) to `Download/OrthoWalk`, plus pins as
+4. **Finish** writes a GeoTIFF (EPSG:3857, 1 cm/px) to `Download/OrthoWalk`, plus pins as
    GeoJSON, which JOSM and iD can both load.
 
 Position comes from phone GPS, so expect an offset of a few metres and possibly a few degrees of

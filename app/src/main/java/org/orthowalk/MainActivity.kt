@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -14,13 +15,16 @@ import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -28,9 +32,10 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+import android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -57,16 +62,17 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
     private val aligner = GeoAligner()
     private val renderer = OrthoRenderer(aligner) { s -> runOnUiThread { showStatus(s) } }
     private lateinit var surface: GLSurfaceView
-    private lateinit var status: TextView
-    private lateinit var stats: TextView
-    private lateinit var recordButton: Button
-    private lateinit var finishButton: Button
-    private lateinit var pinInfo: TextView
-    private lateinit var typeButton: Button
-    private lateinit var undoButton: Button
-    private lateinit var deleteButton: Button
-    private lateinit var doneButton: Button
+    private lateinit var banner: TextView
+    private lateinit var emptyMap: TextView
+    private lateinit var captureDeck: CaptureDeck
+    private lateinit var pinDeck: PinDeck
+    private lateinit var picker: TypePicker
+    private lateinit var result: ResultView
     private var pinSelected = false
+    private var pinCount = 0
+    private var problem: String? = null
+    private var problemSince = 0L
+    private var shared: List<Uri> = emptyList()
     private var downX = 0f
     private var downY = 0f
     private var gesture = Gesture.NONE
@@ -98,51 +104,70 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             true
         }
 
-        status = label(18f)
-        stats = label(14f)
-        recordButton = Button(this).apply { setOnClickListener { toggleRecording() } }
-        finishButton = Button(this).apply { text = "Finish & export"; setOnClickListener { finishCapture() } }
-        val top = LinearLayout(this).apply {
+        // Laid out so that no control ever covers the camera or the map.
+        banner = text(20f, sign = true).apply {
+            setBackgroundColor(Paints.SAFETY_YELLOW)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        emptyMap = text(17f, Paints.WORN).apply {
+            text = "The map builds here as you walk.\nPinch to zoom."
+            gravity = Gravity.CENTER
+        }
+        captureDeck = CaptureDeck(this).apply {
+            record.setOnClickListener { toggleRecording() }
+            finish.setOnClickListener { confirmFinish() }
+            pinType.setOnClickListener { togglePicker() }
+        }
+        pinDeck = PinDeck(this).apply {
+            visibility = View.INVISIBLE // Keeps its height, so the map never jumps.
+            type.setOnClickListener { togglePicker() }
+            undo.setOnClickListener { surface.queueEvent { renderer.editSelected { it.undo() } } }
+            delete.setOnClickListener { surface.queueEvent { renderer.deleteSelected() } }
+            done.setOnClickListener { surface.queueEvent { renderer.deselect() } }
+        }
+        picker = TypePicker(this, ::onTypePicked).apply { visibility = View.GONE }
+        result = ResultView(this).apply {
+            visibility = View.GONE
+            share.setOnClickListener { shareFiles() }
+            done.setOnClickListener { visibility = View.GONE; updateStatusBar() }
+        }
+        val views = FrameLayout(this).apply {
+            addView(surface)
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(View(context), LinearLayout.LayoutParams(MATCH_PARENT, 0, 55f))
+                addView(emptyMap, LinearLayout.LayoutParams(MATCH_PARENT, 0, 45f))
+            })
+            addView(banner, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+            addView(picker, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        }
+        val deck = FrameLayout(this).apply {
+            setBackgroundColor(Color.WHITE)
+            addView(captureDeck, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+            addView(pinDeck, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        }
+        val main = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0x99000000.toInt())
-            setPadding(32, 16, 32, 16)
-            addView(status); addView(stats)
+            addView(views, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(deck, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
-        pinInfo = label(14f)
-        typeButton = Button(this).apply { setOnClickListener { chooseType() } }
-        undoButton = pinButton("Undo") { renderer.editSelected { it.undo() } }
-        deleteButton = pinButton("Delete") { renderer.deleteSelected() }
-        doneButton = pinButton("Done") { renderer.deselect() }
-        val pinRow = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            addView(typeButton); addView(undoButton); addView(deleteButton); addView(doneButton)
-        }
-        val captureRow = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            addView(recordButton); addView(finishButton)
-        }
-        val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            pinInfo.setBackgroundColor(0x99000000.toInt())
-            pinInfo.setPadding(24, 8, 24, 8)
-            addView(pinInfo, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(pinRow); addView(captureRow)
-        }
-        val overlay = FrameLayout(this).apply {
-            addView(top, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
-            addView(bottom, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
-            setOnApplyWindowInsetsListener { v, insets ->
+        setContentView(FrameLayout(this).apply {
+            addView(main); addView(result)
+            setOnApplyWindowInsetsListener { _, insets ->
                 val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(i.left, i.top, i.right, i.bottom)
+                banner.setPadding(surface.dp(20), i.top + surface.dp(10), surface.dp(20), surface.dp(14))
+                deck.setPadding(0, 0, 0, i.bottom)
+                result.setPadding(0, i.top, 0, i.bottom)
                 insets
             }
-        }
-        setContentView(FrameLayout(this).apply { addView(surface); addView(overlay) })
+        })
+        window.insetsController?.setSystemBarsAppearance(APPEARANCE_LIGHT_NAVIGATION_BARS, APPEARANCE_LIGHT_NAVIGATION_BARS)
         updateButtons()
+        captureDeck.setProgress("Ready", "Tap the pink button to start")
+        captureDeck.setGps("No GPS yet", "Best outdoors")
     }
-
-    private fun label(size: Float) = TextView(this).apply { textSize = size; setTextColor(Color.WHITE) }
 
     override fun onResume() {
         super.onResume()
@@ -155,7 +180,10 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
                 requestPermissions(needed, 1)
             }
             if (!granted(Manifest.permission.CAMERA)) {
-                status.text = "Camera permission is needed. Grant it in system settings."
+                showBanner("Tap to allow the camera in settings")
+                banner.setOnClickListener {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                }
                 return
             }
         }
@@ -163,11 +191,13 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             val s = session ?: createSession() ?: return
             s.resume()
             renderer.session = s
+            banner.setOnClickListener(null)
+            banner.isClickable = false
         } catch (e: UnavailableException) {
-            status.text = "ARCore unavailable: ${e.javaClass.simpleName}"
+            showBanner("Google Play Services for AR isn't available on this phone")
             return
         } catch (e: CameraNotAvailableException) {
-            status.text = "Camera is in use by another app"
+            showBanner("Close the other app that is using the camera")
             return
         }
         surface.onResume()
@@ -236,16 +266,12 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
 
     private enum class Gesture { NONE, PRESS, DRAG }
 
-    private fun pinButton(label: String, action: () -> Unit) = Button(this).apply {
-        text = label
-        setOnClickListener { surface.queueEvent(action) }
-    }
-
     /** One finger taps or drags pins; a second finger turns the gesture into a map zoom. */
     private fun onPinTouch(e: MotionEvent) {
         val x = e.x; val y = e.y
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                picker.visibility = View.GONE
                 downX = x; downY = y
                 gesture = Gesture.PRESS
                 surface.queueEvent { renderer.touchDown() }
@@ -260,7 +286,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             MotionEvent.ACTION_UP -> {
                 val slop = 28 * resources.displayMetrics.density
                 if (gesture == Gesture.PRESS) {
-                    if (store == null) Toast.makeText(this, "Start a capture to drop pins", Toast.LENGTH_SHORT).show()
+                    if (store == null) Toast.makeText(this, "Start capturing first, then tap to add a pin", Toast.LENGTH_SHORT).show()
                     else if (!exporting) surface.queueEvent { renderer.tap(x, y, slop) }
                 } else if (gesture == Gesture.DRAG) surface.queueEvent { renderer.drop() }
                 gesture = Gesture.NONE
@@ -272,38 +298,36 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
         }
     }
 
-    /** Sets the type for new pins, and for the selected pin if there is one. */
-    private fun chooseType() {
-        val names = PinType.PRESETS.map { it.label } + "Other…"
-        AlertDialog.Builder(this).setTitle("Pin type").setItems(names.toTypedArray()) { _, i ->
-            if (i < PinType.PRESETS.size) {
-                applyType(PinType.PRESETS[i])
-            } else {
-                val input = EditText(this)
-                AlertDialog.Builder(this).setTitle("What is it?").setView(input)
-                    .setPositiveButton("OK") { _, _ ->
-                        input.text.toString().trim().takeIf { it.isNotEmpty() }?.let { applyType(PinType(it)) }
-                    }.setNegativeButton("Cancel", null).show()
-            }
-        }.show()
+    private fun togglePicker() {
+        picker.visibility = if (picker.visibility == View.VISIBLE) View.GONE else View.VISIBLE
     }
 
+    private fun onTypePicked(type: PinType?) {
+        picker.visibility = View.GONE
+        if (type != null) return applyType(type)
+        val input = EditText(this).apply { hint = "Such as manhole or gate" }
+        val frame = FrameLayout(this).apply { setPadding(surface.dp(20), surface.dp(8), surface.dp(20), 0); addView(input) }
+        AlertDialog.Builder(this).setTitle("What are you marking?").setView(frame)
+            .setPositiveButton("Use this") { _, _ ->
+                input.text.toString().trim().takeIf { it.isNotEmpty() }?.let { applyType(PinType(it)) }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    /** Sets the type for new pins, and for the selected pin if there is one. */
     private fun applyType(type: PinType) {
         renderer.pinType = type
         if (pinSelected) surface.queueEvent { renderer.editSelected { it.type = type } }
-        typeButton.text = "Pin: ${type.label}"
+        updateButtons()
     }
 
     private fun showPin(s: Status) {
+        if (s.pins > pinCount) surface.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        pinCount = s.pins
         val pin = s.selected
         pinSelected = pin != null
-        val visible = if (pin != null) View.VISIBLE else View.GONE
-        for (v in listOf(pinInfo, undoButton, deleteButton, doneButton)) v.visibility = visible
-        undoButton.isEnabled = pin?.canUndo == true
-        if (pin == null) return
-        val error = if (pin.sigma > 3) "position unknown" else "±%.2f m".format(pin.sigma)
-        val hint = if (pin.sigma > 0.3f) "\nMove sideways, then drag it back onto the target" else ""
-        pinInfo.text = "${pin.name} · $error · ${pin.views} view${if (pin.views == 1) "" else "s"}$hint"
+        pinDeck.visibility = if (pin != null) View.VISIBLE else View.INVISIBLE
+        captureDeck.visibility = if (pin != null) View.INVISIBLE else View.VISIBLE
+        pin?.let(pinDeck::show)
     }
 
     // --- Capture control ---
@@ -320,11 +344,22 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
     }
 
     private fun updateButtons() {
-        recordButton.text = if (renderer.recording) "Pause" else if (store != null) "Resume" else "Start capture"
-        recordButton.isEnabled = !exporting
-        finishButton.isEnabled = store != null && !exporting
-        typeButton.isEnabled = !exporting
-        typeButton.text = "Pin: ${renderer.pinType.label}"
+        captureDeck.setState(store != null && !exporting, renderer.recording)
+        captureDeck.pinType.set(iconFor(renderer.pinType), renderer.pinType.label)
+    }
+
+    private fun confirmFinish() {
+        AlertDialog.Builder(this).setTitle("Finish this capture?")
+            .setMessage("The map and pins are saved to Downloads. You can't add to this capture afterwards.")
+            .setPositiveButton("Finish") { _, _ -> finishCapture() }
+            .setNegativeButton("Keep going", null).show()
+    }
+
+    private fun shareFiles() {
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(shared))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(intent, "Share files"))
     }
 
     private fun finishCapture() {
@@ -332,6 +367,10 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
         renderer.recording = false
         exporting = true
         updateButtons()
+        picker.visibility = View.GONE
+        result.progress(0)
+        result.visibility = View.VISIBLE
+        updateStatusBar()
         val alignment = aligner.solve()
         surface.queueEvent {
             val pins = renderer.end()
@@ -340,11 +379,17 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
     }
 
     private fun export(s: CaptureStore, alignment: Alignment?, pins: List<Pin>) {
-        val message = try {
+        val files = ArrayList<Uri>()
+        var preview: Bitmap? = null
+        var heading: String
+        var text: String
+        try {
             s.close()
             s.error?.let { error("Some data could not be written: $it") }
             if (alignment == null) {
-                "No usable GPS fix, so the mosaic can't be placed on the map. The raw capture is saved in\n${s.dir}"
+                heading = "Kept, but not on the map"
+                text = "There was no usable GPS fix, so this capture has no location. " +
+                    "The photos and pins are in\n${s.dir}"
             } else {
                 File(s.dir, "alignment.json").writeText(
                     JSONObject().put("lat0", alignment.frame.lat0).put("lon0", alignment.frame.lon0)
@@ -356,33 +401,35 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
                 if (pins.isNotEmpty()) {
                     val file = File(s.dir, "orthowalk-${s.dir.name}-pins.geojson")
                     file.writeText(Pin.geoJson(pins, alignment).toString(1))
-                    copyToDownloads(file)
+                    files.add(copyToDownloads(file))
                 }
-                val pinNote = if (pins.isEmpty()) "" else " and ${pins.size} pins (.geojson)"
-                val name = "orthowalk-${s.dir.name}.tif"
-                val tif = File(s.dir, name)
+                val tif = File(s.dir, "orthowalk-${s.dir.name}.tif")
                 GeoTiffExporter.export(s.tileKeys(), s::loadTile, alignment, tif) { pct ->
-                    runOnUiThread { stats.text = "Exporting $pct%" }
+                    runOnUiThread { result.progress(pct) }
                 }
-                copyToDownloads(tif)
+                files.add(copyToDownloads(tif))
                 tif.delete()
-                "Saved Download/OrthoWalk/$name$pinNote\n\nGPS fit: ${alignment.fixes} fixes, " +
-                    "%.1f m RMS. Check the offset against other imagery before tracing.".format(alignment.rmsMeters)
+                preview = previewMosaic(s, alignment)
+                heading = "Saved to Downloads"
+                text = (if (pins.isEmpty()) "" else "Includes ${pins.size} ${if (pins.size == 1) "pin" else "pins"}. ") +
+                    "GPS fixes were typically %.1f\u00A0m from the fitted track. ".format(alignment.rmsMeters) +
+                    "Check the position against other imagery before tracing."
             }
         } catch (e: Exception) {
             Log.e("OrthoWalk", "Export failed", e)
-            "Export failed: ${e.message}\n\nThe raw capture is in\n${s.dir}"
+            heading = "Export failed"
+            text = "${e.message}\n\nThe photos and pins are still in\n${s.dir}"
         }
         runOnUiThread {
             exporting = false
             store = null
+            shared = files
             updateButtons()
-            if (!isFinishing) AlertDialog.Builder(this).setTitle("Capture finished").setMessage(message)
-                .setPositiveButton("OK", null).show()
+            result.finished(heading, text, preview, files.isNotEmpty())
         }
     }
 
-    private fun copyToDownloads(file: File) {
+    private fun copyToDownloads(file: File): Uri {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, file.name)
             // The type must match the extension or Android appends a second one.
@@ -394,6 +441,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
         }
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Downloads unavailable")
         contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+        return uri
     }
 
     // --- Status, sensors, GPS ---
@@ -401,15 +449,52 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
     private fun showStatus(s: Status) {
         showPin(s)
         if (exporting) return
-        status.text = s.message
-        status.setTextColor(if (s.good) Color.WHITE else 0xFFFFB74D.toInt())
-        val fix = lastFix
-        val gps = when {
-            !granted(Manifest.permission.ACCESS_FINE_LOCATION) -> "no location permission"
-            fix == null || SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos > 10_000_000_000L -> "waiting for GPS"
-            else -> "GPS ±%.0f m (%d fixes)".format(fix.accuracy, aligner.fixCount)
+        // Only interrupt for problems that last; tracking and blur warnings can flicker.
+        val now = SystemClock.elapsedRealtime()
+        val current = s.message.takeIf { !s.good }
+        if (current != problem) {
+            problem = current
+            problemSince = now
         }
-        stats.text = "%.1f m² · %d photos · %d pins · %s".format(s.squareMeters, s.frames, s.pins, gps)
+        if (now - problemSince >= 500) showBanner(current)
+        if (store != null) {
+            val photos = "${s.frames} ${if (s.frames == 1) "photo" else "photos"}"
+            val pins = if (s.pins == 0) "" else ", ${s.pins} ${if (s.pins == 1) "pin" else "pins"}"
+            captureDeck.setProgress("%.0f m²".format(s.squareMeters), (if (renderer.recording) "" else "Paused, ") + photos + pins)
+        } else if (banner.visibility == View.VISIBLE) {
+            captureDeck.setProgress("Not ready yet", "See the message above")
+        } else {
+            captureDeck.setProgress("Ready", "Tap the pink button to start")
+        }
+        emptyMap.visibility = if (s.squareMeters > 0) View.GONE else View.VISIBLE
+        val fix = lastFix
+        when {
+            !granted(Manifest.permission.ACCESS_FINE_LOCATION) -> captureDeck.setGps("No location", "Allow it in settings")
+            fix == null || SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos > 10_000_000_000L ->
+                captureDeck.setGps("No GPS yet", "Best outdoors")
+            else -> captureDeck.setGps(
+                "GPS ±%.0f m".format(fix.accuracy),
+                if (fix.accuracy > 15) "Too rough to use" else if (fix.accuracy > 6) "Still settling" else "Good"
+            )
+        }
+    }
+
+    /** Dark status icons over the yellow banner or the white result screen, light ones over the camera. */
+    private fun updateStatusBar() {
+        val light = banner.visibility == View.VISIBLE || result.visibility == View.VISIBLE
+        window.insetsController?.setSystemBarsAppearance(
+            if (light) APPEARANCE_LIGHT_STATUS_BARS else 0, APPEARANCE_LIGHT_STATUS_BARS
+        )
+    }
+
+    private fun showBanner(message: String?) {
+        val wasShown = banner.visibility == View.VISIBLE
+        banner.visibility = if (message == null) View.GONE else View.VISIBLE
+        updateStatusBar()
+        if (message == null) return
+        if (banner.text.toString() != message) banner.text = message
+        // You're watching the ground, not the screen.
+        if (!wasShown && renderer.recording) surface.performHapticFeedback(HapticFeedbackConstants.REJECT)
     }
 
     override fun onLocationChanged(loc: Location) {

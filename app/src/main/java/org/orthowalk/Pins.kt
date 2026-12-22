@@ -41,6 +41,8 @@ class Pin(val id: Int, var type: PinType, first: Sighting) {
         private set
     val y get() = sightings.last().y
     val views get() = active(sightings).size
+    /** Horizontal (x, z) offsets from the pin to each place it was sighted from. */
+    val viewpoints get() = active(sightings).filter { !it.onMap }.map { floatArrayOf(it.origin[0] - fix.x, it.origin[2] - fix.z) }
     val canUndo get() = sightings.size > 1
 
     fun add(s: Sighting) { sightings.add(s); fix = solve(sightings) }
