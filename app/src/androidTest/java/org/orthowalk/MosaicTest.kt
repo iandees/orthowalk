@@ -119,5 +119,6 @@ class MosaicTest {
     @Test fun screenShadersCompile() {
         Program(OrthoRenderer.BACKGROUND_VERTEX, OrthoRenderer.BACKGROUND)
         Program(OrthoRenderer.LINE_VERTEX, OrthoRenderer.LINE)
+        Program(OrthoRenderer.MARKER_VERTEX, OrthoRenderer.MARKER)
     }
 }

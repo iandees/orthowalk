@@ -7,7 +7,22 @@ import kotlin.math.sqrt
 class DepthMap(
     val width: Int, val height: Int, val mm: ShortArray,
     val imageU: FloatArray, val imageV: FloatArray, // affine: dot((col, row, 1), imageU)
-)
+) {
+    /** Median depth in metres around an image pixel, or null if unknown there. */
+    fun at(u: Float, v: Float): Float? {
+        val det = imageU[0] * imageV[1] - imageU[1] * imageV[0]
+        val du = u - imageU[2]; val dv = v - imageV[2]
+        val col = ((du * imageV[1] - dv * imageU[1]) / det).toInt()
+        val row = ((dv * imageU[0] - du * imageV[0]) / det).toInt()
+        val near = ArrayList<Int>(9)
+        for (r in row - 1..row + 1) for (c in col - 1..col + 1) {
+            if (r in 0 until height && c in 0 until width) (mm[r * width + c].toInt() and 0xFFFF).let { if (it > 0) near.add(it) }
+        }
+        if (near.isEmpty()) return null
+        near.sort()
+        return near[near.size / 2] / 1000f
+    }
+}
 
 /**
  * The surface seen by one shot, as world-space triangles ready to be drawn from directly above.

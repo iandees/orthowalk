@@ -8,14 +8,18 @@ Android app that builds a live orthomosaic of the ground as you walk, for tracin
    a wider strip than pointing straight down and keeps your feet out of the picture.
 2. Walk slowly. The top view tints captured ground (orange = oblique view, green = good view). The
    bottom view is the mosaic itself, heading up; pinch to zoom.
-3. **Finish & export** writes a GeoTIFF (EPSG:3857, 1 cm/px) to `Download/OrthoWalk`.
+3. Optional: tap either view to drop a pin (tree, building corner, path point...). For distant things,
+   step sideways and drag the pin back onto the target in the camera view; each sighting from a new
+   angle narrows the position. Dragging in the map view places it directly.
+4. **Finish & export** writes a GeoTIFF (EPSG:3857, 1 cm/px) to `Download/OrthoWalk`, plus pins as
+   GeoJSON, which JOSM and iD can both load.
 
 Position comes from phone GPS, so expect an offset of a few metres and possibly a few degrees of
 rotation. Longer walks under open sky fit better. Align with trusted imagery before tracing.
 
 To serve the result as tiles for iD or JOSM:
 
-    gdal2tiles.py --xyz -z 17-23 orthowalk-*.tif tiles
+    gdal2tiles.py --xyz -z 16-24 orthowalk-*.tif tiles
     cd tiles && uv run python -m http.server 8000
 
 then add `http://localhost:8000/{z}/{x}/{y}.png` as custom imagery.

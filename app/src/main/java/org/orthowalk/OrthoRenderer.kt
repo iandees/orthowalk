@@ -30,7 +30,12 @@ import kotlin.math.min
 import kotlin.math.sqrt
 import org.json.JSONObject
 
-data class Status(val message: String, val good: Boolean, val squareMeters: Float, val frames: Int)
+data class SelectedPin(val name: String, val views: Int, val sigma: Float, val canUndo: Boolean)
+
+data class Status(
+    val message: String, val good: Boolean, val squareMeters: Float, val frames: Int,
+    val pins: Int, val selected: SelectedPin?,
+)
 
 /** Runs ARCore, feeds the mosaic, and draws the camera view (top) and the live map (bottom). */
 class OrthoRenderer(
@@ -47,6 +52,7 @@ class OrthoRenderer(
     private var cameraTexture = 0
     private lateinit var background: Program
     private lateinit var lines: Program
+    private lateinit var markers: Program
     private var width = 1
     private var height = 1
     private val mapHeight get() = height * 45 / 100
@@ -69,6 +75,22 @@ class OrthoRenderer(
     private var compassTime = 0L
     private var lastCompassUse = 0L
     @Volatile private var declination: Double? = null
+
+    /** What was on screen for one frame, so touches can be interpreted against it. */
+    private class Seen(val shot: Shot, val hasGround: Boolean, val depth: DepthMap?, val matrix: FloatArray, val toImage: FloatArray)
+
+    private var seen: Seen? = null
+    private var touched: Seen? = null
+    private var recentDepth: DepthMap? = null
+    private var recentDepthTime = 0L
+    private val pins = ArrayList<Pin>()
+    private var nextPin = 1
+    private var selected: Pin? = null
+    private var dragInMap = false
+    private var dragStart: FloatArray? = null
+    private var dragAt: FloatArray? = null
+    private val dot = floatBuffer(2)
+    @Volatile var pinType = PinType.PRESETS[0]
 
     // --- Inputs from other threads ---
 
@@ -107,13 +129,140 @@ class OrthoRenderer(
         frameCount = 0
         lastMosaic = null
         lastSaved = null
+        pins.clear()
+        selected = null
+        cancelDrag()
+        nextPin = 1
         store = newStore
     }
 
     /** Saves everything and detaches the store so nothing writes to it during export. GL thread. */
-    fun end() {
+    fun end(): List<Pin> {
         flush()
         store = null
+        selected = null
+        cancelDrag()
+        return pins.toList()
+    }
+
+    // --- Pins. All on the GL thread, in surface pixels from the top left. ---
+
+    private fun inMap(y: Float) = y >= height - mapHeight
+
+    /** Remembers the frame under the finger; by the time a tap ends the camera has moved on. */
+    fun touchDown() { touched = seen }
+
+    fun tap(x: Float, y: Float, slop: Float) {
+        val store = store ?: return
+        val map = inMap(y)
+        val view = touched ?: seen
+        val hit = pins.mapNotNull { pin -> screen(pin, map, view)?.let { pin to hypot(it[0] - x, it[1] - y) } }
+            .filter { it.second < slop }.minByOrNull { it.second }?.first
+        if (hit != null) {
+            selected = if (hit === selected) null else hit
+        } else {
+            val s = sighting(x, y, map, view) ?: return
+            selected = Pin(nextPin++, pinType, s).also(pins::add)
+            store.savePins(pins)
+        }
+        lastStatus = 0
+    }
+
+    /** Moves the selected pin by the finger's travel, so the finger needn't cover the target. */
+    fun drag(startX: Float, startY: Float, dx: Float, dy: Float) {
+        val pin = selected ?: return
+        if (store == null) return
+        val start = dragStart ?: run {
+            dragInMap = inMap(startY)
+            (screen(pin, dragInMap, seen)?.takeIf { it[0] in 0f..width.toFloat() && inMap(it[1]) == dragInMap }
+                ?: floatArrayOf(startX, startY)).also { dragStart = it }
+        }
+        val top = if (dragInMap) (height - mapHeight).toFloat() else 0f
+        val bottom = if (dragInMap) height.toFloat() else (height - mapHeight).toFloat()
+        dragAt = floatArrayOf((start[0] + dx).coerceIn(0f, width.toFloat()), (start[1] + dy).coerceIn(top, bottom))
+    }
+
+    fun drop() {
+        val at = dragAt
+        val pin = selected
+        if (at != null && pin != null) {
+            sighting(at[0], at[1], dragInMap, seen)?.let {
+                pin.add(it)
+                store?.savePins(pins)
+            }
+        }
+        cancelDrag()
+        lastStatus = 0
+    }
+
+    fun cancelDrag() { dragStart = null; dragAt = null }
+
+    fun deselect() { selected = null; cancelDrag(); lastStatus = 0 }
+
+    /** Applies [change] to the selected pin and saves. */
+    fun editSelected(change: (Pin) -> Unit) {
+        selected?.let(change)
+        store?.savePins(pins)
+        lastStatus = 0
+    }
+
+    fun deleteSelected() {
+        pins.remove(selected)
+        store?.savePins(pins)
+        deselect()
+    }
+
+    private fun sighting(x: Float, y: Float, map: Boolean, view: Seen?): Sighting? {
+        if (map) {
+            if (mapMatrix[15] == 0f) return null
+            // The map matrix is a rotation and scale, so invert its 2x2 part directly.
+            val nx = x / width * 2 - 1 - mapMatrix[12]
+            val ny = 1 - (y - (height - mapHeight)) / mapHeight * 2 - mapMatrix[13]
+            val det = mapMatrix[0] * mapMatrix[9] - mapMatrix[8] * mapMatrix[1]
+            val wx = (nx * mapMatrix[9] - ny * mapMatrix[8]) / det
+            val wz = (ny * mapMatrix[0] - nx * mapMatrix[1]) / det
+            return Pin.onMap(wx, ground.plane?.y(wx, wz) ?: 0f, wz)
+        }
+        val v = view ?: return null
+        val t = v.toImage
+        return Pin.look(v.shot, t[0] + x * t[1] + y * t[2], t[3] + x * t[4] + y * t[5], v.depth, v.hasGround)
+    }
+
+    /** Where a pin appears in the camera or map panel, or null if it is behind the camera. */
+    private fun screen(pin: Pin, map: Boolean, view: Seen?): FloatArray? {
+        val m = if (map) mapMatrix else view?.matrix ?: return null
+        val x = pin.fix.x; val y = pin.y; val z = pin.fix.z
+        val w = m[3] * x + m[7] * y + m[11] * z + m[15]
+        if (w < 0.05f) return null
+        val nx = (m[0] * x + m[4] * y + m[8] * z + m[12]) / w
+        val ny = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w
+        val h = if (map) mapHeight else height - mapHeight
+        val top = if (map) height - mapHeight else 0
+        return floatArrayOf((nx + 1) / 2 * width, top + (1 - ny) / 2 * h)
+    }
+
+    private fun drawPins(map: Boolean) {
+        if (pins.isEmpty()) return
+        val h = if (map) mapHeight else height - mapHeight
+        val top = if (map) height - mapHeight else 0
+        glViewport(0, if (map) 0 else mapHeight, width, h)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        markers.use()
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
+        glEnableVertexAttribArray(0)
+        for (pin in pins) {
+            val active = pin === selected
+            val at = dragAt.takeIf { active && dragInMap == map } ?: screen(pin, map, seen) ?: continue
+            if (at[0] !in 0f..width.toFloat() || at[1] < top || at[1] > top + h) continue
+            dot.load(floatArrayOf(at[0] / width * 2 - 1, 1 - (at[1] - top) / h * 2))
+            glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, dot)
+            glUniform1f(markers.u("uSize"), width * if (active) 0.09f else 0.045f)
+            glUniform1i(markers.u("uActive"), if (active) 1 else 0)
+            glDrawArrays(GL_POINTS, 0, 1)
+        }
+        glDisableVertexAttribArray(0)
+        glDisable(GL_BLEND)
     }
 
     /** Writes all live tiles to the current store. GL thread. */
@@ -130,6 +279,7 @@ class OrthoRenderer(
         glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
         background = Program(BACKGROUND_VERTEX, BACKGROUND)
         lines = Program(LINE_VERTEX, LINE)
+        markers = Program(MARKER_VERTEX, MARKER)
         mosaic.createGl()
     }
 
@@ -154,7 +304,9 @@ class OrthoRenderer(
         drawBackground(frame)
         if (camera.trackingState != TrackingState.TRACKING) {
             previous = null
+            seen = null
             drawMap(null, null)
+            drawPins(map = true)
             return report(trackingMessage(camera), false)
         }
         val pose = camera.pose
@@ -169,6 +321,7 @@ class OrthoRenderer(
         lastFrameTime = frame.timestamp
         val depth = if (fresh) readDepth(frame) else null
         if (depth != null || lastDepth == 0L) lastDepth = now
+        if (depth != null) { recentDepth = depth; recentDepthTime = now }
         if (fresh) updateGround(frame, camera, depth)
         val plane = ground.plane
         val shot = plane?.let { shot(frame, camera, it) }
@@ -204,7 +357,21 @@ class OrthoRenderer(
             mosaic.draw(matrix, plane, tint = true)
             glDisable(GL_SCISSOR_TEST)
         }
+        val corners = FloatArray(6)
+        val panel = (height - mapHeight).toFloat()
+        frame.transformCoordinates2d(
+            Coordinates2d.VIEW, floatArrayOf(0f, 0f, width.toFloat(), 0f, 0f, panel), Coordinates2d.IMAGE_PIXELS, corners
+        )
+        seen = Seen(
+            shot ?: shotGeometry(camera), shot != null, recentDepth.takeIf { now - recentDepthTime < 200_000_000L }, matrix,
+            floatArrayOf(
+                corners[0], (corners[2] - corners[0]) / width, (corners[4] - corners[0]) / panel,
+                corners[1], (corners[3] - corners[1]) / width, (corners[5] - corners[1]) / panel,
+            )
+        )
+        drawPins(map = false)
         drawMap(camera, shot)
+        drawPins(map = true)
         store?.error?.let { message = "Storage error: $it"; good = false }
         report(message, good)
     }
@@ -447,7 +614,10 @@ class OrthoRenderer(
         val now = SystemClock.elapsedRealtime()
         if (now - lastStatus < 200) return
         lastStatus = now
-        onStatus(Status(message, good, mosaic.coveredSquareMeters, frameCount))
+        onStatus(Status(
+            message, good, mosaic.coveredSquareMeters, frameCount, pins.size,
+            selected?.let { SelectedPin("${it.type.label} ${it.id}", it.views, it.fix.sigma, it.canUndo) },
+        ))
     }
 
     private fun trackingMessage(camera: Camera) = when (camera.trackingFailureReason) {
@@ -482,6 +652,28 @@ void main() { outColor = texture(uCam, vUv); }"""
 layout(location = 0) in vec2 aPos;
 uniform mat4 uMatrix;
 void main() { gl_Position = uMatrix * vec4(aPos.x, 0.0, aPos.y, 1.0); }"""
+        /** A dot with a dark rim, or an open crosshair that leaves the target visible when selected. */
+        const val MARKER_VERTEX = """#version 300 es
+layout(location = 0) in vec2 aPos;
+uniform float uSize;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); gl_PointSize = uSize; }"""
+        const val MARKER = """#version 300 es
+precision mediump float;
+uniform int uActive;
+out vec4 outColor;
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  float r = length(p);
+  if (r > 1.0) discard;
+  if (uActive == 1) {
+    bool ring = r > 0.78;
+    bool hair = min(abs(p.x), abs(p.y)) < 0.05 && r > 0.15;
+    if (!ring && !hair) discard;
+    outColor = vec4(1.0, 0.85, 0.2, 1.0);
+  } else {
+    outColor = r > 0.7 ? vec4(0.05, 0.05, 0.05, 0.9) : vec4(0.95, 0.25, 0.55, 1.0);
+  }
+}"""
         const val LINE = """#version 300 es
 precision mediump float;
 uniform vec4 uColor;

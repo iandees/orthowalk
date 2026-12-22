@@ -106,6 +106,11 @@ class CaptureStore(val dir: File) {
 
     fun log(file: String, json: JSONObject) = submit { File(dir, file).appendText("$json\n") }
 
+    fun savePins(pins: List<Pin>) {
+        val text = JSONArray(pins.map { it.toJson() }).toString(1)
+        submit { File(dir, "pins.json").writeText(text) }
+    }
+
     /** Finishes all queued writes and stops the writer. */
     fun close() {
         io.shutdown()

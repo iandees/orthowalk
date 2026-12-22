@@ -1,0 +1,151 @@
+package org.orthowalk
+
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.sqrt
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** What a pin marks. [tags] are OSM tags; shape points such as corners have none. */
+data class PinType(val label: String, val tags: Map<String, String> = emptyMap()) {
+    companion object {
+        val PRESETS = listOf(
+            PinType("Tree", mapOf("natural" to "tree")),
+            PinType("Building corner"),
+            PinType("Path point"),
+            PinType("Bench", mapOf("amenity" to "bench")),
+            PinType("Street lamp", mapOf("highway" to "street_lamp")),
+            PinType("Fire hydrant", mapOf("emergency" to "fire_hydrant")),
+        )
+    }
+}
+
+/**
+ * One look at a pin: a ray from the camera and how far along it the target seemed to be. A placement
+ * on the map is a sighting from straight above, and overrides everything before it.
+ */
+class Sighting(
+    val origin: FloatArray, val direction: FloatArray, // unit vector, AR world
+    val range: Float, val rangeSigma: Float,
+    val onMap: Boolean = false,
+) {
+    val y get() = origin[1] + range * direction[1]
+}
+
+/** Position in the AR world's horizontal plane, with a one-sigma radius relative to the mosaic. */
+data class PinFix(val x: Float, val z: Float, val sigma: Float)
+
+class Pin(val id: Int, var type: PinType, first: Sighting) {
+    private val sightings = arrayListOf(first)
+    var fix = solve(sightings)
+        private set
+    val y get() = sightings.last().y
+    val views get() = active(sightings).size
+    val canUndo get() = sightings.size > 1
+
+    fun add(s: Sighting) { sightings.add(s); fix = solve(sightings) }
+
+    fun undo() {
+        if (!canUndo) return
+        sightings.removeAt(sightings.lastIndex)
+        fix = solve(sightings)
+    }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("type", type.label).put("tags", JSONObject(type.tags))
+        .put("x", fix.x.toDouble()).put("z", fix.z.toDouble()).put("sigma_m", fix.sigma.toDouble())
+        .put("sightings", JSONArray(sightings.map { s ->
+            JSONObject().put("origin", JSONArray(s.origin.map { it.toDouble() }))
+                .put("direction", JSONArray(s.direction.map { it.toDouble() }))
+                .put("range", s.range.toDouble()).put("range_sigma", s.rangeSigma.toDouble()).put("on_map", s.onMap)
+        }))
+
+    companion object {
+        /** Finger placement plus tracking error, in radians, and a floor in metres. */
+        private const val ANGLE_SIGMA = 0.012f
+        private const val MIN_SIGMA = 0.03f
+
+        private fun active(all: List<Sighting>) = all.subList(max(0, all.indexOfLast { it.onMap }), all.size)
+
+        /**
+         * Weighted least squares over each sighting's horizontal position and uncertainty. Height is
+         * ignored on purpose: a trunk or corner is a vertical line, so different sightings may aim at
+         * different heights on it and still cross in the same place.
+         */
+        fun solve(all: List<Sighting>): PinFix {
+            val use = active(all)
+            var x = use[0].origin[0] + use[0].range * use[0].direction[0]
+            var z = use[0].origin[2] + use[0].range * use[0].direction[2]
+            var sigma = 0f
+            repeat(4) { // Aiming error depends on the distance to the answer.
+                var a = 0.0; var b = 0.0; var c = 0.0; var p = 0.0; var q = 0.0
+                val info = use.map { s ->
+                    val d = s.direction
+                    val flat = hypot(d[0], d[2])
+                    val away = if (flat > 0.3f) hypot(x - s.origin[0], z - s.origin[2]) / flat else s.range
+                    val across = if (s.onMap) s.rangeSigma else ANGLE_SIGMA * away + MIN_SIGMA
+                    val v = (across * across).toDouble(); val r = (s.rangeSigma * s.rangeSigma).toDouble() - v
+                    val xx = v + r * d[0] * d[0]; val xz = r * d[0] * d[2]; val zz = v + r * d[2] * d[2]
+                    val det = xx * zz - xz * xz
+                    val w = doubleArrayOf(
+                        zz / det, -xz / det, xx / det,
+                        s.origin[0] + s.range.toDouble() * d[0], s.origin[2] + s.range.toDouble() * d[2],
+                    )
+                    a += w[0]; b += w[1]; c += w[2]
+                    p += w[0] * w[3] + w[1] * w[4]; q += w[1] * w[3] + w[2] * w[4]
+                    w
+                }
+                val det = a * c - b * b
+                val nx = (c * p - b * q) / det; val nz = (a * q - b * p) / det
+                val misfit = info.sumOf { w ->
+                    val dx = w[3] - nx; val dz = w[4] - nz
+                    w[0] * dx * dx + 2 * w[1] * dx * dz + w[2] * dz * dz
+                }
+                // Largest axis of the error ellipse, widened if the sightings disagree.
+                val half = (a + c) / 2
+                val spread = 1 / (half - sqrt((a - c) * (a - c) / 4 + b * b))
+                sigma = sqrt(spread * max(1.0, if (use.size > 1) misfit / (2 * use.size - 2) else 1.0)).toFloat()
+                x = nx.toFloat(); z = nz.toFloat()
+            }
+            return PinFix(x, z, sigma)
+        }
+
+        fun onMap(x: Float, y: Float, z: Float) =
+            Sighting(floatArrayOf(x, y + 1f, z), floatArrayOf(0f, -1f, 0f), 1f, 0.08f, onMap = true)
+
+        /**
+         * A sighting through an image pixel. Uses depth where there is any, the ground plane if the ray
+         * lands on it, and otherwise a guess that only a second angle can settle.
+         */
+        fun look(shot: Shot, u: Float, v: Float, depth: DepthMap?, hasGround: Boolean): Sighting {
+            val dir = FloatArray(3).also { shot.ray(u, v, it) }
+            val length = sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
+            val measured = depth?.at(u, v)?.takeIf { it in 0.2f..12f }
+            val ground = if (hasGround) shot.groundDepth(dir)?.takeIf { it * length < 12f } else null
+            val (d, sigma) = when {
+                ground != null && (measured == null || kotlin.math.abs(ground - measured) < max(0.08f, 0.1f * measured)) ->
+                    ground to (if (measured == null) 0.15f * ground else 0.03f + 0.01f * ground * ground)
+                measured != null -> measured to 0.03f + 0.015f * measured * measured
+                else -> 5f to 20f
+            }
+            return Sighting(
+                floatArrayOf(shot.x, shot.y, shot.z), FloatArray(3) { dir[it] / length }, d * length, sigma * length
+            )
+        }
+
+        fun geoJson(pins: List<Pin>, a: Alignment): JSONObject = JSONObject()
+            .put("type", "FeatureCollection")
+            .put("features", JSONArray(pins.map { pin ->
+                val x = pin.fix.x.toDouble(); val z = pin.fix.z.toDouble()
+                val properties = JSONObject(pin.type.tags)
+                    .put("name", "${pin.type.label} ${pin.id}")
+                    .put("orthowalk:type", pin.type.label)
+                    .put("orthowalk:sightings", pin.views)
+                    .put("orthowalk:error_m", Math.round(pin.fix.sigma * 100) / 100.0)
+                JSONObject().put("type", "Feature").put("properties", properties).put(
+                    "geometry",
+                    JSONObject().put("type", "Point").put("coordinates", JSONArray(listOf(a.lon(x, z), a.lat(x, z))))
+                )
+            }))
+    }
+}
