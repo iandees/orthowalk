@@ -42,6 +42,17 @@ class ScreensTest {
         if (v is android.view.ViewGroup) for (i in 0 until v.childCount) checkText(v.getChildAt(i))
     }
 
+    @Test fun everyPickerChoiceAppliesItself() = instrumentation.runOnMainSync {
+        val picked = ArrayList<PinType>()
+        fun click(v: View) {
+            if (v is IconButton) v.performClick()
+            else if (v is android.view.ViewGroup) for (i in 0 until v.childCount) click(v.getChildAt(i))
+        }
+        click(TypePicker(ContextThemeWrapper(instrumentation.targetContext, R.style.AppTheme)) { picked.add(it) })
+        assertEquals(PinType.PRESETS + PinType.OTHER, picked)
+        assertTrue(PinType.OTHER.tags.isEmpty())
+    }
+
     @Test fun panels() {
         render("capture") { CaptureDeck(it).apply {
             setProgress("127 m²", "219 photos, 3 pins"); setGps("GPS ±4 m", "Good"); setState(true, true)

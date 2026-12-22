@@ -9,6 +9,7 @@ import org.json.JSONObject
 /** What a pin marks. [tags] are OSM tags; shape points such as corners have none. */
 data class PinType(val label: String, val tags: Map<String, String> = emptyMap()) {
     companion object {
+        val OTHER = PinType("Other")
         val PRESETS = listOf(
             PinType("Tree", mapOf("natural" to "tree")),
             PinType("Building corner"),

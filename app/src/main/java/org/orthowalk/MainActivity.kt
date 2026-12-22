@@ -35,6 +35,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
 import android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -302,15 +303,28 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
         picker.visibility = if (picker.visibility == View.VISIBLE) View.GONE else View.VISIBLE
     }
 
-    private fun onTypePicked(type: PinType?) {
+    private fun onTypePicked(type: PinType) {
         picker.visibility = View.GONE
-        if (type != null) return applyType(type)
-        val input = EditText(this).apply { hint = "Such as manhole or gate" }
+        // Takes effect right away, so closing the naming dialog can't leave the previous type in place.
+        applyType(type)
+        if (type == PinType.OTHER) nameOther()
+    }
+
+    private fun nameOther() {
+        val input = EditText(this).apply {
+            hint = "Such as manhole or gate"
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE
+        }
         val frame = FrameLayout(this).apply { setPadding(surface.dp(20), surface.dp(8), surface.dp(20), 0); addView(input) }
-        AlertDialog.Builder(this).setTitle("What are you marking?").setView(frame)
-            .setPositiveButton("Use this") { _, _ ->
-                input.text.toString().trim().takeIf { it.isNotEmpty() }?.let { applyType(PinType(it)) }
-            }.setNegativeButton("Cancel", null).show()
+        fun save() = input.text.toString().trim().takeIf { it.isNotEmpty() }?.let { applyType(PinType(it)) }
+        val dialog = AlertDialog.Builder(this).setTitle("Name it, if you like").setView(frame)
+            .setPositiveButton("Save name") { _, _ -> save() }
+            .setNegativeButton("Skip", null).create()
+        input.setOnEditorActionListener { _, _, _ -> save(); dialog.dismiss(); true }
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dialog.show()
+        input.requestFocus()
     }
 
     /** Sets the type for new pins, and for the selected pin if there is one. */
@@ -412,7 +426,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
                 preview = previewMosaic(s, alignment)
                 heading = "Saved to Downloads"
                 text = (if (pins.isEmpty()) "" else "Includes ${pins.size} ${if (pins.size == 1) "pin" else "pins"}. ") +
-                    "GPS fixes were typically %.1f\u00A0m from the fitted track. ".format(alignment.rmsMeters) +
+                    gpsSummary(alignment) +
                     "Check the position against other imagery before tracing."
             }
         } catch (e: Exception) {
@@ -427,6 +441,12 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             updateButtons()
             result.finished(heading, text, preview, files.isNotEmpty())
         }
+    }
+
+    private fun gpsSummary(a: Alignment) = if (a.fixes < 10) {
+        "Only ${a.fixes} GPS ${if (a.fixes == 1) "fix" else "fixes"}, so the position could be well off. "
+    } else {
+        "GPS fixes were typically %.1f\u00A0m from the fitted track. ".format(a.rmsMeters)
     }
 
     private fun copyToDownloads(file: File): Uri {

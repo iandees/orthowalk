@@ -256,17 +256,16 @@ class PinDeck(context: Context) : LinearLayout(context) {
 }
 
 /** Large targets for choosing what the next (or selected) pin marks. */
-class TypePicker(context: Context, private val pick: (PinType?) -> Unit) : LinearLayout(context) {
+class TypePicker(context: Context, private val pick: (PinType) -> Unit) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         isClickable = true
         setBackgroundColor(Color.WHITE)
         setPadding(dp(12), dp(16), dp(12), dp(8))
         addView(context.text(20f, sign = true).apply { text = "What are you marking?"; setPadding(dp(8), 0, 0, dp(8)) })
-        val cells = PinType.PRESETS.map { it to it.label } + (null to "Something else")
-        for (row in cells.chunked(3)) addView(LinearLayout(context).apply {
-            for ((type, label) in row) {
-                addView(IconButton(context, type?.let(::iconFor) ?: R.drawable.ic_other, label).apply {
+        for (row in (PinType.PRESETS + PinType.OTHER).chunked(3)) addView(LinearLayout(context).apply {
+            for (type in row) {
+                addView(IconButton(context, iconFor(type), type.label).apply {
                     setOnClickListener { pick(type) }
                 }, LayoutParams(0, dp(80), 1f))
             }
