@@ -17,6 +17,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.SystemClock
@@ -42,6 +43,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.CameraConfig
 import com.google.ar.core.CameraConfigFilter
@@ -83,6 +86,10 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
     private var installRequested = false
     private var askedPermissions = false
     private var exporting = false
+    private lateinit var align: AlignView
+    /** The newest capture that has a map, which is the one that can be lined up. */
+    private var lastMap: File? = null
+    private val back = if (Build.VERSION.SDK_INT >= 33) OnBackInvokedCallback { closeAlign() } else null
     private var lastFix: Location? = null
 
     override fun onCreate(state: Bundle?) {
@@ -119,7 +126,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
         }
         captureDeck = CaptureDeck(this).apply {
             record.setOnClickListener { toggleRecording() }
-            finish.setOnClickListener { confirmFinish() }
+            finish.setOnClickListener { if (store == null) openAlign() else confirmFinish() }
             pinType.setOnClickListener { togglePicker() }
         }
         pinDeck = PinDeck(this).apply {
@@ -134,7 +141,14 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             visibility = View.GONE
             share.setOnClickListener { shareFiles() }
             done.setOnClickListener { visibility = View.GONE; updateStatusBar() }
+            lineUp.setOnClickListener { openAlign() }
         }
+        align = AlignView(this).apply {
+            visibility = View.GONE
+            cancel.setOnClickListener { closeAlign() }
+            save.setOnClickListener { saveAligned() }
+        }
+        lastMap = SavedMap.latest(getExternalFilesDir(null))
         val views = FrameLayout(this).apply {
             addView(surface)
             addView(LinearLayout(context).apply {
@@ -156,12 +170,13 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             addView(deck, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         setContentView(FrameLayout(this).apply {
-            addView(main); addView(result)
+            addView(main); addView(result); addView(align)
             setOnApplyWindowInsetsListener { _, insets ->
                 val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 banner.setPadding(surface.dp(20), i.top + surface.dp(10), surface.dp(20), surface.dp(14))
                 deck.setPadding(0, 0, 0, i.bottom)
                 result.setPadding(0, i.top, 0, i.bottom)
+                align.setPadding(0, i.top, 0, i.bottom)
                 insets
             }
         })
@@ -362,7 +377,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
     }
 
     private fun updateButtons() {
-        captureDeck.setState(store != null && !exporting, renderer.recording)
+        captureDeck.setState(store != null && !exporting, renderer.recording, store == null && lastMap != null)
         captureDeck.pinType.set(iconFor(renderer.pinType), renderer.pinType.label)
     }
 
@@ -434,6 +449,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
         var preview: Bitmap? = null
         var heading: String
         var text: String
+        var saved: File? = null
         try {
             s.close()
             s.error?.let { error("Some data could not be written: $it") }
@@ -446,28 +462,21 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
                 text = "There was no usable GPS fix, so this capture has no location. " +
                     "The photos and pins are in\n${s.dir}"
             } else {
-                File(s.dir, "alignment.json").writeText(
-                    JSONObject().put("lat0", alignment.frame.lat0).put("lon0", alignment.frame.lon0)
-                        .put("yaw", alignment.yaw).put("te", alignment.te).put("tn", alignment.tn)
-                        .put("fixes", alignment.fixes).put("rms_m", alignment.rmsMeters)
-                        .put("compass", aligner.hasCompass).toString(2)
-                )
+                SavedMap(s.dir, alignment, tiles.dir).write(aligner.hasCompass)
                 // Pins first: they are hand-made and must survive a failed mosaic export.
                 if (pins.isNotEmpty()) {
                     val file = File(s.dir, "orthowalk-${s.dir.name}-pins.geojson")
                     file.writeText(Pin.geoJson(pins, alignment).toString(1))
                     files.add(copyToDownloads(file))
                 }
-                val tif = File(s.dir, "orthowalk-${s.dir.name}.tif")
-                GeoTiffExporter.export(tiles.tileKeys(), tiles::loadTile, alignment, tif) { showProgress(it, "Exporting") }
-                files.add(copyToDownloads(tif))
-                tif.delete()
-                preview = previewMosaic(tiles, alignment)
+                files.add(exportTif(tiles, alignment, "orthowalk-${s.dir.name}.tif", s.dir))
+                saved = s.dir
+                preview = previewMosaic(tiles, alignment)?.bitmap
                 heading = "Saved to Downloads"
                 text = (if (pins.isEmpty()) "" else "Includes ${pins.size} ${if (pins.size == 1) "pin" else "pins"}. ") +
                     (if (refined == null) "The photos could not be lined up, so this is the map as you saw it live. " else "") +
                     gpsSummary(alignment) +
-                    "Check the position against other imagery before tracing."
+                    "Line it up with imagery before tracing."
             }
         } catch (e: Exception) {
             Log.e("OrthoWalk", "Export failed", e)
@@ -478,8 +487,97 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             exporting = false
             store = null
             shared = files
+            saved?.let { lastMap = it }
             updateButtons()
-            result.finished(heading, text, preview, files.isNotEmpty())
+            result.finished(heading, text, preview, files.isNotEmpty(), canLineUp = saved != null)
+        }
+    }
+
+    private fun exportTif(tiles: CaptureStore, alignment: Alignment, name: String, dir: File): Uri {
+        val tif = File(dir, name)
+        GeoTiffExporter.export(tiles.tileKeys(), tiles::loadTile, alignment, tif) { showProgress(it, "Exporting") }
+        return copyToDownloads(tif).also { tif.delete() }
+    }
+
+    // --- Lining up with imagery ---
+
+    private fun openAlign() {
+        val dir = lastMap ?: return
+        if (exporting) return
+        exporting = true // Holds off capturing while the picture loads and the screen is open.
+        updateButtons()
+        thread {
+            val loaded = runCatching {
+                val map = SavedMap.read(dir)
+                val preview = previewMosaic(CaptureStore(map.tiles), map.alignment, 2048) ?: error("The map is empty")
+                Triple(map, preview, map.pins())
+            }.onFailure { Log.e("OrthoWalk", "Could not open the map", it) }
+            runOnUiThread {
+                loaded.onSuccess { (map, preview, pins) ->
+                    align.open(map, preview, pins)
+                    align.visibility = View.VISIBLE
+                    updateStatusBar()
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back!!)
+                    }
+                }.onFailure {
+                    exporting = false
+                    updateButtons()
+                    Toast.makeText(this, "Couldn't open the map: ${it.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun closeAlign() {
+        align.close()
+        align.visibility = View.GONE
+        if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back!!)
+        exporting = false
+        updateButtons()
+        updateStatusBar()
+    }
+
+    @Deprecated("Only used before Android 13")
+    override fun onBackPressed() {
+        if (align.visibility == View.VISIBLE) closeAlign() else super.onBackPressed()
+    }
+
+    private fun saveAligned() {
+        val (map, adjustment, cx, cy) = align.result() ?: return
+        closeAlign()
+        exporting = true
+        updateButtons()
+        result.progress(0, "Exporting")
+        result.visibility = View.VISIBLE
+        updateStatusBar()
+        thread {
+            val files = ArrayList<Uri>()
+            var preview: Bitmap? = null
+            var heading = "Saved to Downloads"
+            var text = "The lined-up files end in \"-aligned\". The originals are still there."
+            try {
+                map.saveAdjustment(adjustment)
+                val alignment = adjustment.apply(map.alignment, cx, cy)
+                map.pinsFile.takeIf { it.exists() }?.let { from ->
+                    val file = File(map.dir, "orthowalk-${map.dir.name}-pins-aligned.geojson")
+                    file.writeText(adjustment.apply(JSONObject(from.readText()), cx, cy).toString(1))
+                    files.add(copyToDownloads(file))
+                }
+                val tiles = CaptureStore(map.tiles)
+                files.add(exportTif(tiles, alignment, "orthowalk-${map.dir.name}-aligned.tif", map.dir))
+                preview = previewMosaic(tiles, alignment)?.bitmap
+            } catch (e: Exception) {
+                Log.e("OrthoWalk", "Export failed", e)
+                heading = "Export failed"
+                text = "${e.message}"
+            }
+            runOnUiThread {
+                exporting = false
+                shared = files
+                updateButtons()
+                result.finished(heading, text, preview, files.isNotEmpty(), canLineUp = true)
+            }
         }
     }
 
@@ -499,6 +597,12 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             )
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/OrthoWalk")
         }
+        // Lining up again replaces the earlier copy rather than adding "name (1)".
+        contentResolver.delete(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?",
+            arrayOf(file.name, Environment.DIRECTORY_DOWNLOADS + "/OrthoWalk/")
+        )
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Downloads unavailable")
         contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
         return uri
@@ -541,7 +645,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
 
     /** Dark status icons over the yellow banner or the white result screen, light ones over the camera. */
     private fun updateStatusBar() {
-        val light = banner.visibility == View.VISIBLE || result.visibility == View.VISIBLE
+        val light = banner.visibility == View.VISIBLE || result.visibility == View.VISIBLE || align.visibility == View.VISIBLE
         window.insetsController?.setSystemBarsAppearance(
             if (light) APPEARANCE_LIGHT_STATUS_BARS else 0, APPEARANCE_LIGHT_STATUS_BARS
         )

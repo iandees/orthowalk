@@ -38,7 +38,10 @@ object Mercator {
     fun lat(y: Double) = Math.toDegrees(2 * atan(exp(y / R)) - PI / 2)
 }
 
-/** Maps ARCore world (x, z) to geographic coordinates: (e, n) = Rot(yaw) * (x, -z) + (te, tn). */
+/**
+ * Maps ARCore world (x, z) to geographic coordinates: (e, n) = scale * Rot(yaw) * (x, -z) + (te, tn).
+ * The scale stays 1 unless the map is lined up with imagery by hand.
+ */
 data class Alignment(
     val frame: LocalFrame,
     val yaw: Double,
@@ -46,14 +49,15 @@ data class Alignment(
     val tn: Double,
     val fixes: Int,
     val rmsMeters: Double,
+    val scale: Double = 1.0,
 ) {
     private val c = cos(yaw)
     private val s = sin(yaw)
 
-    fun lon(x: Double, z: Double) = frame.lon(c * x + s * z + te)
-    fun lat(x: Double, z: Double) = frame.lat(s * x - c * z + tn)
-    fun arX(e: Double, n: Double) = c * (e - te) + s * (n - tn)
-    fun arZ(e: Double, n: Double) = s * (e - te) - c * (n - tn)
+    fun lon(x: Double, z: Double) = frame.lon(scale * (c * x + s * z) + te)
+    fun lat(x: Double, z: Double) = frame.lat(scale * (s * x - c * z) + tn)
+    fun arX(e: Double, n: Double) = (c * (e - te) + s * (n - tn)) / scale
+    fun arZ(e: Double, n: Double) = (s * (e - te) - c * (n - tn)) / scale
 }
 
 /**

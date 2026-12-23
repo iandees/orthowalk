@@ -198,10 +198,12 @@ class CaptureDeck(context: Context) : LinearLayout(context) {
     fun setProgress(headline: String, more: String) { area.text = headline; detail.text = more }
     fun setGps(headline: String, more: String) { gps.text = headline; gpsDetail.text = more }
 
-    fun setState(started: Boolean, recording: Boolean) {
+    /** Between captures the Finish button offers to line up the last map instead. */
+    fun setState(started: Boolean, recording: Boolean, canLineUp: Boolean = false) {
         record.recording = recording
         record.contentDescription = if (recording) "Pause capture" else if (started) "Resume capture" else "Start capture"
-        finish.isEnabled = started
+        if (!started && canLineUp) finish.set(R.drawable.ic_align, "Line up") else finish.set(R.drawable.ic_check, "Finish")
+        finish.isEnabled = started || canLineUp
     }
 }
 
@@ -281,8 +283,9 @@ class ResultView(context: Context) : LinearLayout(context) {
     private val bar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
         progressTintList = ColorStateList.valueOf(Paints.SURVEY_PINK)
     }
-    val share = action("Share files", Paints.SURVEY_PINK, Color.WHITE)
-    val done = action("Done", Paints.CONCRETE, Paints.ASPHALT)
+    val share = context.action("Share files", Paints.SURVEY_PINK, Color.WHITE)
+    val lineUp = context.action("Line up with imagery", Paints.ASPHALT, Color.WHITE)
+    val done = context.action("Done", Paints.CONCRETE, Paints.ASPHALT)
 
     init {
         orientation = VERTICAL
@@ -296,20 +299,9 @@ class ResultView(context: Context) : LinearLayout(context) {
             addView(bar, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
             addView(body, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
             addView(share, LayoutParams(MATCH_PARENT, dp(56)).apply { topMargin = dp(20) })
+            addView(lineUp, LayoutParams(MATCH_PARENT, dp(56)).apply { topMargin = dp(10) })
             addView(done, LayoutParams(MATCH_PARENT, dp(56)).apply { topMargin = dp(10) })
         })
-    }
-
-    private fun action(label: String, color: Int, ink: Int) = Button(context).apply {
-        text = label
-        isAllCaps = false
-        textSize = 18f
-        typeface = SIGN
-        setTextColor(ink)
-        stateListAnimator = null
-        background = RippleDrawable(ColorStateList.valueOf(0x33000000), GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat(); setColor(color)
-        }, null)
     }
 
     fun progress(percent: Int, stage: String) {
@@ -319,21 +311,38 @@ class ResultView(context: Context) : LinearLayout(context) {
         bar.progress = percent
         bar.visibility = VISIBLE
         share.visibility = GONE
+        lineUp.visibility = GONE
         done.visibility = GONE
     }
 
-    fun finished(heading: String, text: String, preview: Bitmap?, canShare: Boolean) {
+    fun finished(heading: String, text: String, preview: Bitmap?, canShare: Boolean, canLineUp: Boolean = false) {
         title.text = heading
         body.text = text
         image.setImageBitmap(preview)
         bar.visibility = GONE
         share.visibility = if (canShare) VISIBLE else GONE
+        lineUp.visibility = if (canLineUp) VISIBLE else GONE
         done.visibility = VISIBLE
     }
 }
 
+fun Context.action(label: String, color: Int, ink: Int) = Button(this).apply {
+    text = label
+    isAllCaps = false
+    textSize = 18f
+    typeface = SIGN
+    setTextColor(ink)
+    stateListAnimator = null
+    background = RippleDrawable(ColorStateList.valueOf(0x33000000), GradientDrawable().apply {
+        cornerRadius = dp(12).toFloat(); setColor(color)
+    }, null)
+}
+
+/** A north-up picture and its edges, in metres east and north before the alignment's scale and shift. */
+class Preview(val bitmap: Bitmap, val west: Double, val south: Double, val east: Double, val north: Double)
+
 /** A small north-up picture of the finished mosaic. */
-fun previewMosaic(store: CaptureStore, a: Alignment): Bitmap? {
+fun previewMosaic(store: CaptureStore, a: Alignment, pixels: Int = 1000): Preview? {
     val step = 4
     val n = TileKey.PX / step
     var west = Double.MAX_VALUE; var east = -Double.MAX_VALUE; var south = Double.MAX_VALUE; var north = -Double.MAX_VALUE
@@ -352,7 +361,7 @@ fun previewMosaic(store: CaptureStore, a: Alignment): Bitmap? {
         key to Bitmap.createBitmap(colors, n, n, Bitmap.Config.ARGB_8888)
     }
     if (east <= west || north <= south) return null
-    val k = 1000 / maxOf(east - west, north - south)
+    val k = pixels / maxOf(east - west, north - south)
     val out = Bitmap.createBitmap(
         ((east - west) * k).toInt().coerceAtLeast(1), ((north - south) * k).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888
     )
@@ -368,5 +377,5 @@ fun previewMosaic(store: CaptureStore, a: Alignment): Bitmap? {
     for ((key, bitmap) in tiles) {
         canvas.drawBitmap(bitmap, null, RectF(key.i * size, key.j * size, (key.i + 1) * size, (key.j + 1) * size), paint)
     }
-    return out
+    return Preview(out, west, south, east, north)
 }

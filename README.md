@@ -14,10 +14,15 @@ Android app that builds a live orthomosaic of the ground as you walk, for tracin
 4. **Finish** writes a GeoTIFF (EPSG:3857, 1 cm/px) to `Download/OrthoWalk`, plus pins as
    GeoJSON, which JOSM and iD can both load.
 
-Position comes from phone GPS, so expect an offset of a few metres and possibly a few degrees of
-rotation. Longer walks under open sky fit better. Align with trusted imagery before tracing.
+5. **Line up with imagery** shows the map over Esri World Imagery. Drag it, twist with two fingers
+   and pinch to zoom until fixed things on the ground match, then **Save**. This writes `-aligned`
+   copies of the GeoTIFF and pins. Between captures, **Line up** reopens the last map.
 
-To line the map up with aerial imagery by hand (needs GDAL):
+Position comes from phone GPS, so expect an offset that can exceed 10 m, and possibly a few degrees
+of rotation. Lining up with imagery is what fixes it, though imagery can be off by a few metres
+itself. Loading imagery tells Esri the area you are viewing.
+
+The same can be done on a computer (needs GDAL):
 
     uv run tools/align.py orthowalk-*.tif orthowalk-*-pins.geojson
 

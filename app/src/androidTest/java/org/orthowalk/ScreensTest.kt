@@ -76,12 +76,18 @@ class ScreensTest {
                 when (i % 4) { 0 -> if (x > 255) -1 else 90; 1 -> if (z > 255) -1 else 90; 2 -> 90; else -> -1 }.toByte()
             }
             store.saveTile(TileKey(0, 0), tile); store.close()
-            val preview = previewMosaic(store, a)!!
+            val preview = previewMosaic(store, a)!!.bitmap
             assertEquals(255, Color.red(preview.getPixel(preview.width - 50, 50)))
             assertEquals(255, Color.green(preview.getPixel(50, preview.height - 50)))
             ResultView(c).apply {
                 finished("Saved to Downloads", "Includes 3 pins. GPS fixes were typically 3.6 m from the fitted track. " +
-                    "Check the position against other imagery before tracing.", preview, true)
+                    "Line it up with imagery before tracing.", preview, true, canLineUp = true)
+            }
+        }
+        render("align", 2200) { c ->
+            AlignView(c).apply {
+                val bitmap = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GRAY) }
+                open(SavedMap(c.cacheDir, a, c.cacheDir), Preview(bitmap, -20.0, -10.0, 20.0, 10.0), emptyList(), imagery = false)
             }
         }
         render("exporting", 2200) { ResultView(it).apply { progress(45, "Lining up the photos") } }
