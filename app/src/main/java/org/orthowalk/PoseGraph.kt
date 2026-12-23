@@ -61,11 +61,17 @@ class Track(private val times: LongArray, val moves: List<Move>) {
  */
 object PoseGraph {
     /** The same ground points as located by photo [i] and by photo [j], as x, z pairs. */
-    class Link(val i: Int, val j: Int, val a: DoubleArray, val b: DoubleArray)
+    class Link(
+        val i: Int, val j: Int, val a: DoubleArray, val b: DoubleArray,
+        /** Set for points the user marked, which are far fewer and rougher than image matches. */
+        val sigma: Double? = null,
+    )
 
     private const val MATCH_SIGMA = 0.03
     /** Matches still this far apart (metres) once solved are false, such as one paving slab taken for the next. */
     private const val FALSE_MATCH = 0.2
+    /** The same for marked points: still this far apart, they were probably different things. */
+    private const val FALSE_TIE = 0.4
 
     /** [steps] are the distances walked between consecutive photos. */
     fun solve(cx: DoubleArray, cz: DoubleArray, steps: DoubleArray, links: List<Link>): List<Move> {
@@ -82,8 +88,9 @@ object PoseGraph {
         val ja = DoubleArray(3); val jb = DoubleArray(3)
 
         /** Adds one scalar residual that depends on photos i and j to the normal equations. */
-        fun add(e: Int, residual: Double) {
-            val w = 1 / sqrt(1 + residual * residual)
+        fun add(e: Int, residual: Double, trusted: Boolean = false) {
+            // Damping keeps false matches from dragging the map. What the user marked is taken at its word.
+            val w = if (trusted) 1.0 else 1 / sqrt(1 + residual * residual)
             val i = offI[e]; val j = offJ[e]
             for (p in 0..2) {
                 rhs[3 * i + p] -= w * ja[p] * residual; rhs[3 * j + p] -= w * jb[p] * residual
@@ -100,7 +107,7 @@ object PoseGraph {
             diagonal.fill(0.0); off.fill(0.0); rhs.fill(0.0)
             for ((e, l) in links.withIndex()) {
                 if (dropped[e]) continue
-                val weight = 1 / (MATCH_SIGMA * sqrt(l.a.size / 2 / 6.0))
+                val weight = 1 / (l.sigma ?: (MATCH_SIGMA * sqrt(l.a.size / 2 / 6.0)))
                 val ci = cos(v[3 * l.i + 2]); val si = sin(v[3 * l.i + 2])
                 val cj = cos(v[3 * l.j + 2]); val sj = sin(v[3 * l.j + 2])
                 for (k in l.a.indices step 2) {
@@ -110,10 +117,10 @@ object PoseGraph {
                     val rz = si * ax + ci * az + cz[l.i] + v[3 * l.i + 1] - (sj * bx + cj * bz + cz[l.j] + v[3 * l.j + 1])
                     ja[0] = weight; ja[1] = 0.0; ja[2] = weight * (-si * ax - ci * az)
                     jb[0] = -weight; jb[1] = 0.0; jb[2] = -weight * (-sj * bx - cj * bz)
-                    add(e, weight * rx)
+                    add(e, weight * rx, l.sigma != null)
                     ja[0] = 0.0; ja[1] = weight; ja[2] = weight * (ci * ax - si * az)
                     jb[0] = 0.0; jb[1] = -weight; jb[2] = -weight * (cj * bx - sj * bz)
-                    add(e, weight * rz)
+                    add(e, weight * rz, l.sigma != null)
                 }
             }
             for (i in 0 until n - 1) for (k in 0..2) {
@@ -132,7 +139,7 @@ object PoseGraph {
             if (largest < 1e-4 || !checked && round == 30) {
                 if (checked) break
                 checked = true
-                for ((e, l) in links.withIndex()) dropped[e] = error(l, v, cx, cz) > FALSE_MATCH
+                for ((e, l) in links.withIndex()) dropped[e] = error(l, v, cx, cz) > if (l.sigma == null) FALSE_MATCH else FALSE_TIE
                 if (dropped.none { it }) break
             }
         }

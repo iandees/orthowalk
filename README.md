@@ -45,7 +45,8 @@ then add `http://localhost:8000/{z}/{x}/{y}.png` as custom imagery.
   Geospatial API is deliberately not used: its positions derive from Street View data, which is a
   licensing problem for OSM.
 - At Finish, `Refiner.kt` and `PoseGraph.kt` match overlapping photos to take out tracking drift,
-  then redraw the map.
+  then redraw the map. A pin sighted again later counts too: moving it back onto its target tells
+  the solver how far tracking drifted. A move made within 20 s, or of more than 1 m, does not.
 - Source photos, depth maps, camera poses and GPS logs are kept in
   `Android/data/org.orthowalk/files/captures/<time>/` for reprocessing.
 

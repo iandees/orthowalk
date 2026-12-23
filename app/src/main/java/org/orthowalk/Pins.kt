@@ -34,7 +34,15 @@ class Sighting(
     /** Set if this put the pin somewhere else, so earlier sightings no longer count. */
     val restart: Boolean = false,
 ) {
+    val x get() = origin[0] + range * direction[0]
     val y get() = origin[1] + range * direction[1]
+    val z get() = origin[2] + range * direction[2]
+
+    /** Roughly how well this one sighting places its target on the ground, in metres. */
+    val spread get() = if (onMap) rangeSigma else
+        max(rangeSigma * hypot(direction[0], direction[2]), Pin.ANGLE_SIGMA * range + Pin.MIN_SIGMA)
+
+    fun restarted(restart: Boolean) = Sighting(origin, direction, range, rangeSigma, onMap, t, restart)
 }
 
 /** Position in the AR world's horizontal plane, with a one-sigma radius relative to the mosaic. */
@@ -60,11 +68,30 @@ class Pin(val id: Int, var type: PinType, first: Sighting) {
         return moved
     }
 
-    /** A copy with every sighting changed by [change]. */
-    fun map(change: (Sighting) -> Sighting) = Pin(id, type, change(sightings.first())).also { copy ->
-        sightings.drop(1).mapTo(copy.sightings, change)
-        copy.fix = solve(copy.sightings)
+    /**
+     * A copy with every sighting changed by [change], which is expected to take out drift. Which
+     * sightings belong together is judged again, so ones that only drift kept apart are combined.
+     */
+    fun map(change: (Sighting) -> Sighting): Pin {
+        val changed = sightings.map { change(it).restarted(false) }
+        val from = lastMisaim()
+        return Pin(id, type, changed[from]).also { copy ->
+            for (s in changed.drop(from + 1)) copy.add(s)
+        }
     }
+
+    /**
+     * Sightings of the same thing made a while apart. Wherever they disagree, tracking has drifted
+     * in between, unless the disagreement is so big that they must be of different things.
+     */
+    fun ties(): List<Pair<Sighting, Sighting>> {
+        val usable = sightings.drop(lastMisaim()).filter { it.t > 0 && it.spread <= MAX_TIE_SPREAD }
+        return usable.zipWithNext().filter { (a, b) -> hypot(a.x - b.x, a.z - b.z) <= MAX_TIE_GAP }
+    }
+
+    /** Where to start: a pin moved again right away was badly aimed, not adrift. */
+    private fun lastMisaim() = (1 until sightings.size)
+        .lastOrNull { sightings[it].restart && sightings[it].t - sightings[it - 1].t < MISAIM_NANOS } ?: 0
 
     fun undo() {
         if (!canUndo) return
@@ -84,8 +111,14 @@ class Pin(val id: Int, var type: PinType, first: Sighting) {
 
     companion object {
         /** Finger placement plus tracking error, in radians, and a floor in metres. */
-        private const val ANGLE_SIGMA = 0.012f
-        private const val MIN_SIGMA = 0.03f
+        const val ANGLE_SIGMA = 0.012f
+        const val MIN_SIGMA = 0.03f
+        /** Vaguer sightings than this say nothing about drift. */
+        private const val MAX_TIE_SPREAD = 0.4f
+        /** Drift is rarely more than this many metres. */
+        private const val MAX_TIE_GAP = 1f
+        /** A pin moved within this long of the last sighting was aimed wrong. */
+        const val MISAIM_NANOS = 20_000_000_000L
         /** A drag this far (metres) that also fits this badly was aimed at something else. */
         private const val MIN_JUMP = 0.4f
         private const val MAX_MISFIT = 9.0

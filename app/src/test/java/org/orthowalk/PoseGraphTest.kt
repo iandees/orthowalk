@@ -89,4 +89,16 @@ class PoseGraphTest {
         assertEquals(0.4, corrected.yaw, 1e-6)
         assertEquals(5.0, corrected.te - corrected.frame.let { LocalFrame(45.0, -93.0).east(it.lon0) } * -1, 0.01)
     }
+
+    @Test fun aMarkedPointPullsADriftedWalkTogether() {
+        // Out and back along a line. The return is recorded 50 cm to the side, and no photos match.
+        val n = 100
+        val cx = DoubleArray(n) { 0.2 * if (it < 50) it else 99 - it }
+        val cz = DoubleArray(n) { if (it < 50) 0.0 else 0.5 }
+        val steps = DoubleArray(n - 1) { 0.2 }
+        val tie = PoseGraph.Link(0, 99, doubleArrayOf(0.0, 1.0), doubleArrayOf(0.0, 1.5), sigma = 0.12)
+        val moves = PoseGraph.solve(cx, cz, steps, listOf(tie))
+        val apart = moves[99].z(0.0, 1.5) - moves[0].z(0.0, 1.0)
+        assertTrue("still $apart apart", kotlin.math.abs(apart) < 0.25)
+    }
 }

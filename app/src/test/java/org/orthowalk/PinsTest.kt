@@ -56,6 +56,41 @@ class PinsTest {
         assertEquals(2, pin.views)
     }
 
+    private fun at(x: Float, seconds: Long) = Pin.onMap(x, 0f, 0f, seconds * 1_000_000_000L)
+    private fun seen(x: Float, seconds: Long) =
+        Sighting(floatArrayOf(x, 1.5f, 0f), floatArrayOf(0f, -1f, 0f), 1.5f, 0.05f, t = seconds * 1_000_000_000L)
+
+    @Test fun aLaterMoveTiesBothSpotsTogether() {
+        val pin = Pin(1, PinType.PRESETS[0], seen(0f, 10))
+        assertTrue(pin.add(seen(0.6f, 200)))
+        assertEquals(0.6f, pin.fix.x, 0.01f)
+        assertEquals(listOf(0f to 0.6f), pin.ties().map { (a, b) -> a.x to b.x })
+    }
+
+    @Test fun fixingBadAimAtOnceTiesNothingToTheMistake() {
+        val pin = Pin(1, PinType.PRESETS[0], seen(0f, 10))
+        assertTrue(pin.add(seen(0.6f, 14)))
+        assertTrue(pin.ties().isEmpty())
+        pin.add(seen(0.62f, 300))
+        assertEquals(listOf(0.6f), pin.ties().map { it.first.x })
+    }
+
+    @Test fun somethingElseEntirelyIsNotTied() {
+        val pin = Pin(1, PinType.PRESETS[0], at(0f, 10))
+        pin.add(seen(2.3f, 200))
+        assertTrue(pin.ties().isEmpty())
+    }
+
+    @Test fun onceDriftIsRemovedBothSpotsCountAgain() {
+        val pin = Pin(1, PinType.PRESETS[0], seen(0f, 10))
+        pin.add(seen(0.6f, 200))
+        val corrected = pin.map { s ->
+            if (s.t < 100_000_000_000L) s else Sighting(floatArrayOf(s.origin[0] - 0.58f, s.origin[1], s.origin[2]), s.direction, s.range, s.rangeSigma, s.onMap, s.t, s.restart)
+        }
+        assertEquals(2, corrected.views)
+        assertEquals(0.01f, corrected.fix.x, 0.01f)
+    }
+
     @Test fun guessedRangeIsNotTreatedAsAMove() {
         val pin = Pin(1, PinType.PRESETS[0], look(0f, 0f, 3f, 2f, -15f, 5f, 20f))
         assertFalse(pin.add(look(8f, 0f, 3f, 0.5f, -15f, 5f, 20f)))

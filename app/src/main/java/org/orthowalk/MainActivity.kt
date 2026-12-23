@@ -182,7 +182,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
         })
         window.insetsController?.setSystemBarsAppearance(APPEARANCE_LIGHT_NAVIGATION_BARS, APPEARANCE_LIGHT_NAVIGATION_BARS)
         renderer.onPinMoved = {
-            runOnUiThread { Toast.makeText(this, "Pin moved. Earlier angles no longer count.", Toast.LENGTH_LONG).show() }
+            runOnUiThread { Toast.makeText(this, "Pin moved. Finish uses both spots to correct drift.", Toast.LENGTH_LONG).show() }
         }
         updateButtons()
         captureDeck.setProgress("Ready", "Tap the pink button to start")
@@ -421,10 +421,10 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             val frames = SavedFrame.readAll(s.dir)
             if (frames.size < 2) return null
             val refiner = Refiner(frames)
-            refiner.solve { showProgress(it, "Lining up the photos") }
+            refiner.solve(pins) { showProgress(it, "Lining up the photos") }
             val track = refiner.track
             File(s.dir, "refined.json").writeText(
-                JSONObject().put("matches", refiner.matches).put("moves", JSONArray(track.moves.map {
+                JSONObject().put("matches", refiner.matches).put("pin_ties", refiner.ties).put("moves", JSONArray(track.moves.map {
                     JSONArray(listOf(it.dx, it.dz, it.turn, it.cx, it.cz))
                 })).toString()
             )
@@ -434,7 +434,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             tiles.error?.let { error(it) }
             Refined(tiles, aligner.corrected(track), pins.map { pin ->
                 pin.map { look ->
-                    val move = if (look.onMap) track.moves[refiner.bestFrame(look.origin[0], look.origin[2])] else track.at(look.t)
+                    val move = if (look.onMap) track.moves[refiner.photoOf(look)] else track.at(look.t)
                     move.apply(look)
                 }
             })

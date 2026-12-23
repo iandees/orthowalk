@@ -82,9 +82,12 @@ class Refiner(private val frames: List<SavedFrame>) {
         private set
     var matches = 0
         private set
+    /** How many times a pin sighted twice was used to line photos up. */
+    var ties = 0
+        private set
 
-    /** Matches and solves. Call from a background thread. */
-    fun solve(progress: (Int) -> Unit) {
+    /** Matches and solves, also pulling together what [pins] say is the same spot. Call from a background thread. */
+    fun solve(pins: List<Pin> = emptyList(), progress: (Int) -> Unit) {
         check(OpenCVLoader.initLocal()) { "OpenCV failed to load" }
         Core.setNumThreads(1) // Parallel over photos instead.
         val pool = Executors.newFixedThreadPool((Runtime.getRuntime().availableProcessors() - 2).coerceIn(1, 5))
@@ -94,13 +97,15 @@ class Refiner(private val frames: List<SavedFrame>) {
             val links = pool.map(pairs, { progress(70 + 30 * it / pairs.size) }) { (i, j) -> match(i, j, flats[i], flats[j]) }.filterNotNull()
             flats.forEach { it.descriptors.release() }
             matches = links.count { it.j - it.i > NEAR }
+            val marked = pins.flatMap { it.ties() }.mapNotNull { (a, b) -> tie(a, b) }
+            ties = marked.size
             val steps = DoubleArray(maxOf(frames.size - 1, 0)) { i ->
                 val a = frames[i].shot; val b = frames[i + 1].shot
                 sqrt(((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)).toDouble())
             }
             track = Track(
                 LongArray(frames.size) { frames[it].t },
-                PoseGraph.solve(DoubleArray(frames.size) { flats[it].cx }, DoubleArray(frames.size) { flats[it].cz }, steps, links)
+                PoseGraph.solve(DoubleArray(frames.size) { flats[it].cx }, DoubleArray(frames.size) { flats[it].cz }, steps, links + marked)
             )
         } finally {
             pool.shutdownNow()
@@ -136,8 +141,23 @@ class Refiner(private val frames: List<SavedFrame>) {
         check(error == GL_NO_ERROR) { "GL error $error" }
     }
 
-    /** The photo that the live map shows at a point: the one with the best view of it. */
-    fun bestFrame(x: Float, z: Float): Int = frames.indices.maxBy { frames[it].shot.quality(x, z) }
+    /** The photo a sighting was made against: for a spot on the map, the one that had drawn it. */
+    fun photoOf(s: Sighting): Int = if (s.onMap) {
+        // The live map showed the best view so far of each spot.
+        frames.indices.filter { s.t == 0L || frames[it].t <= s.t }.maxByOrNull { frames[it].shot.quality(s.origin[0], s.origin[2]) } ?: 0
+    } else {
+        frames.indices.minBy { abs(frames[it].t - s.t) }
+    }
+
+    private fun tie(a: Sighting, b: Sighting): PoseGraph.Link? {
+        val i = photoOf(a); val j = photoOf(b)
+        // Photos taken close together are already held to each other by tracking.
+        if (abs(frames[i].t - frames[j].t) < REVISIT_NANOS) return null
+        val sigma = sqrt(a.spread * a.spread + b.spread * b.spread + TIE_FLOOR * TIE_FLOOR)
+        return PoseGraph.Link(
+            i, j, doubleArrayOf(a.x.toDouble(), a.z.toDouble()), doubleArrayOf(b.x.toDouble(), b.z.toDouble()), sigma.toDouble()
+        )
+    }
 
     /** Resamples a photo as seen from straight above, 1 cm per pixel, and finds its features. */
     private fun flatten(frame: SavedFrame): Flat {
@@ -270,6 +290,8 @@ class Refiner(private val frames: List<SavedFrame>) {
         const val MAX_REVISITS = 12
         const val MAX_SHIFT = 1.5f
         const val MIN_INLIERS = 12
+        /** Two sides of a trunk or post are not quite the same point. */
+        const val TIE_FLOOR = 0.05f
 
         fun cell(i: Int, j: Int) = i.toLong() shl 32 or (j.toLong() and 0xFFFFFFFFL)
     }
