@@ -82,7 +82,7 @@ class OrthoRenderer(
     @Volatile private var declination: Double? = null
 
     /** What was on screen for one frame, so touches can be interpreted against it. */
-    private class Seen(val shot: Shot, val hasGround: Boolean, val depth: DepthMap?, val matrix: FloatArray, val toImage: FloatArray)
+    private class Seen(val shot: Shot, val hasGround: Boolean, val depth: DepthMap?, val matrix: FloatArray, val toImage: FloatArray, val t: Long)
 
     private var seen: Seen? = null
     private var touched: Seen? = null
@@ -117,7 +117,7 @@ class OrthoRenderer(
             track.minByOrNull { kotlin.math.abs(it.t - loc.elapsedRealtimeNanos) }
         } ?: return false
         if (kotlin.math.abs(at.t - loc.elapsedRealtimeNanos) > 200_000_000L) return false
-        aligner.addFix(GeoAligner.Fix(at.x.toDouble(), at.z.toDouble(), loc.latitude, loc.longitude, loc.accuracy.toDouble()))
+        aligner.addFix(GeoAligner.Fix(at.x.toDouble(), at.z.toDouble(), loc.latitude, loc.longitude, loc.accuracy.toDouble(), loc.elapsedRealtimeNanos))
         store?.log(
             "gps.jsonl",
             JSONObject().put("t_ns", loc.elapsedRealtimeNanos).put("lat", loc.latitude).put("lon", loc.longitude)
@@ -149,6 +149,8 @@ class OrthoRenderer(
     /** Saves everything and detaches the store so nothing writes to it during export. GL thread. */
     fun end(): List<Pin> {
         flush()
+        mosaic.clear() // Its tiles are on disk now, and lining up the photos needs the GPU memory.
+        trail.clear()
         store = null
         selected = null
         cancelDrag()
@@ -235,7 +237,7 @@ class OrthoRenderer(
         }
         val v = view ?: return null
         val t = v.toImage
-        return Pin.look(v.shot, t[0] + x * t[1] + y * t[2], t[3] + x * t[4] + y * t[5], v.depth, v.hasGround)
+        return Pin.look(v.shot, t[0] + x * t[1] + y * t[2], t[3] + x * t[4] + y * t[5], v.depth, v.hasGround, v.t)
     }
 
     /** Where a pin appears in the camera or map panel, or null if it is behind the camera. */
@@ -377,7 +379,7 @@ class OrthoRenderer(
             floatArrayOf(
                 corners[0], (corners[2] - corners[0]) / width, (corners[4] - corners[0]) / panel,
                 corners[1], (corners[3] - corners[1]) / width, (corners[5] - corners[1]) / panel,
-            )
+            ), frame.timestamp
         )
         drawPins(map = false)
         drawMap(camera, shot)

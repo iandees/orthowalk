@@ -35,6 +35,8 @@ then add `http://localhost:8000/{z}/{x}/{y}.png` as custom imagery.
 - `GeoAligner.kt` fits the AR track to raw GNSS fixes with the compass as a rotation prior. Google's
   Geospatial API is deliberately not used: its positions derive from Street View data, which is a
   licensing problem for OSM.
+- At Finish, `Refiner.kt` and `PoseGraph.kt` match overlapping photos to take out tracking drift,
+  then redraw the map.
 - Source photos, depth maps, camera poses and GPS logs are kept in
   `Android/data/org.orthowalk/files/captures/<time>/` for reprocessing.
 

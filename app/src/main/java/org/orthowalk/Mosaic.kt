@@ -53,10 +53,11 @@ class Shot(
 }
 
 /**
- * The live mosaic: ground tiles held as GPU textures. Alpha stores view quality, and a depth buffer
- * holding (1 - quality) makes the GPU keep the best-ever view of every pixel. GL thread only.
+ * The mosaic: ground tiles held as GPU textures. Alpha stores view quality, and a depth buffer
+ * holding (1 - quality) makes the GPU keep the best-ever view of every pixel. Draws from the
+ * live camera, or from ordinary textures if [photos] is set. GL thread only.
  */
-class Mosaic {
+class Mosaic(private val photos: Boolean = false) {
     private class Tile(val texture: Int, val depth: Int, val fbo: Int) { var dirty = false }
 
     private val tiles = LinkedHashMap<TileKey, Tile>()
@@ -72,7 +73,7 @@ class Mosaic {
 
     fun createGl() {
         tiles.clear() // Names from a lost context are already gone.
-        capture = Program(CAPTURE_VERTEX, CAPTURE)
+        capture = Program(CAPTURE_VERTEX, if (photos) CAPTURE_PHOTO else CAPTURE)
         restore = Program(QUAD, RESTORE)
         view = Program(VIEW_VERTEX, VIEW)
     }
@@ -99,7 +100,7 @@ class Mosaic {
         glViewport(0, 0, TileKey.PX, TileKey.PX)
         capture.use()
         glActiveTexture(GL_TEXTURE0)
-        glBindTexture(GL_TEXTURE_EXTERNAL_OES, cameraTexture)
+        glBindTexture(if (photos) GL_TEXTURE_2D else GL_TEXTURE_EXTERNAL_OES, cameraTexture)
         glUniform1i(capture.u("uCam"), 0)
         glUniformMatrix3fv(capture.u("uRot"), 1, true, shot.rotation, 0)
         glUniform3f(capture.u("uPos"), shot.x, shot.y, shot.z)
@@ -305,6 +306,9 @@ void main() {
   }
   outColor = vec4(sum / 16.0, q);
 }"""
+
+        val CAPTURE_PHOTO = CAPTURE.replace("#extension GL_OES_EGL_image_external_essl3 : require\n", "")
+            .replace("samplerExternalOES", "sampler2D")
 
         const val RESTORE = """#version 300 es
 precision highp float;

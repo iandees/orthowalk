@@ -29,6 +29,8 @@ class Sighting(
     val origin: FloatArray, val direction: FloatArray, // unit vector, AR world
     val range: Float, val rangeSigma: Float,
     val onMap: Boolean = false,
+    /** When it was made, in elapsed nanoseconds. */
+    val t: Long = 0,
     /** Set if this put the pin somewhere else, so earlier sightings no longer count. */
     val restart: Boolean = false,
 ) {
@@ -53,9 +55,15 @@ class Pin(val id: Int, var type: PinType, first: Sighting) {
         val before = fix
         val alone = solve(listOf(s))
         val moved = !s.onMap && hypot(alone.x - before.x, alone.z - before.z) > MIN_JUMP && misfit(active(sightings) + s) > MAX_MISFIT
-        sightings.add(if (moved) Sighting(s.origin, s.direction, s.range, s.rangeSigma, s.onMap, restart = true) else s)
+        sightings.add(if (moved) Sighting(s.origin, s.direction, s.range, s.rangeSigma, s.onMap, s.t, restart = true) else s)
         fix = solve(sightings)
         return moved
+    }
+
+    /** A copy with every sighting changed by [change]. */
+    fun map(change: (Sighting) -> Sighting) = Pin(id, type, change(sightings.first())).also { copy ->
+        sightings.drop(1).mapTo(copy.sightings, change)
+        copy.fix = solve(copy.sightings)
     }
 
     fun undo() {
@@ -71,7 +79,7 @@ class Pin(val id: Int, var type: PinType, first: Sighting) {
             JSONObject().put("origin", JSONArray(s.origin.map { it.toDouble() }))
                 .put("direction", JSONArray(s.direction.map { it.toDouble() }))
                 .put("range", s.range.toDouble()).put("range_sigma", s.rangeSigma.toDouble()).put("on_map", s.onMap)
-                .put("restart", s.restart)
+                .put("t_ns", s.t).put("restart", s.restart)
         }))
 
     companion object {
@@ -134,14 +142,14 @@ class Pin(val id: Int, var type: PinType, first: Sighting) {
             return PinFix(x, z, sigma) to disagreement
         }
 
-        fun onMap(x: Float, y: Float, z: Float) =
-            Sighting(floatArrayOf(x, y + 1f, z), floatArrayOf(0f, -1f, 0f), 1f, 0.08f, onMap = true)
+        fun onMap(x: Float, y: Float, z: Float, t: Long = 0) =
+            Sighting(floatArrayOf(x, y + 1f, z), floatArrayOf(0f, -1f, 0f), 1f, 0.08f, onMap = true, t = t)
 
         /**
          * A sighting through an image pixel. Uses depth where there is any, the ground plane if the ray
          * lands on it, and otherwise a guess that only a second angle can settle.
          */
-        fun look(shot: Shot, u: Float, v: Float, depth: DepthMap?, hasGround: Boolean): Sighting {
+        fun look(shot: Shot, u: Float, v: Float, depth: DepthMap?, hasGround: Boolean, t: Long = 0): Sighting {
             val dir = FloatArray(3).also { shot.ray(u, v, it) }
             val length = sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
             val measured = depth?.at(u, v)?.takeIf { it in 0.2f..12f }
@@ -153,7 +161,7 @@ class Pin(val id: Int, var type: PinType, first: Sighting) {
                 else -> 5f to 20f
             }
             return Sighting(
-                floatArrayOf(shot.x, shot.y, shot.z), FloatArray(3) { dir[it] / length }, d * length, sigma * length
+                floatArrayOf(shot.x, shot.y, shot.z), FloatArray(3) { dir[it] / length }, d * length, sigma * length, t = t
             )
         }
 

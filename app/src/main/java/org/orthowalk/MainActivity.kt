@@ -57,6 +57,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.hypot
+import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : Activity(), SensorEventListener, LocationListener {
@@ -385,17 +386,50 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
         exporting = true
         updateButtons()
         picker.visibility = View.GONE
-        result.progress(0)
+        result.progress(0, "Lining up the photos")
         result.visibility = View.VISIBLE
         updateStatusBar()
-        val alignment = aligner.solve()
         surface.queueEvent {
             val pins = renderer.end()
-            thread { export(s, alignment, pins) }
+            thread { export(s, pins) }
         }
     }
 
-    private fun export(s: CaptureStore, alignment: Alignment?, pins: List<Pin>) {
+    private fun showProgress(percent: Int, stage: String) = runOnUiThread { result.progress(percent, stage) }
+
+    private class Refined(val tiles: CaptureStore, val aligner: GeoAligner, val pins: List<Pin>)
+
+    /** Corrects tracking drift, or returns null to keep the map as it was drawn live. */
+    private fun refine(s: CaptureStore, pins: List<Pin>): Refined? {
+        val dir = File(s.dir, "refined")
+        return try {
+            val frames = SavedFrame.readAll(s.dir)
+            if (frames.size < 2) return null
+            val refiner = Refiner(frames)
+            refiner.solve { showProgress(it, "Lining up the photos") }
+            val track = refiner.track
+            File(s.dir, "refined.json").writeText(
+                JSONObject().put("matches", refiner.matches).put("moves", JSONArray(track.moves.map {
+                    JSONArray(listOf(it.dx, it.dz, it.turn, it.cx, it.cz))
+                })).toString()
+            )
+            val tiles = CaptureStore(dir)
+            refiner.render(tiles) { showProgress(it, "Redrawing the map") }
+            tiles.close()
+            tiles.error?.let { error(it) }
+            Refined(tiles, aligner.corrected(track), pins.map { pin ->
+                pin.map { look ->
+                    val move = if (look.onMap) track.moves[refiner.bestFrame(look.origin[0], look.origin[2])] else track.at(look.t)
+                    move.apply(look)
+                }
+            })
+        } catch (e: Throwable) { // Including running out of memory: the live map must still be exported.
+            Log.e("OrthoWalk", "Could not line up the photos", e)
+            null
+        }
+    }
+
+    private fun export(s: CaptureStore, livePins: List<Pin>) {
         val files = ArrayList<Uri>()
         var preview: Bitmap? = null
         var heading: String
@@ -403,6 +437,10 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
         try {
             s.close()
             s.error?.let { error("Some data could not be written: $it") }
+            val refined = refine(s, livePins)
+            val tiles = refined?.tiles ?: s
+            val pins = refined?.pins ?: livePins
+            val alignment = (refined?.aligner ?: aligner).solve()
             if (alignment == null) {
                 heading = "Kept, but not on the map"
                 text = "There was no usable GPS fix, so this capture has no location. " +
@@ -421,14 +459,13 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
                     files.add(copyToDownloads(file))
                 }
                 val tif = File(s.dir, "orthowalk-${s.dir.name}.tif")
-                GeoTiffExporter.export(s.tileKeys(), s::loadTile, alignment, tif) { pct ->
-                    runOnUiThread { result.progress(pct) }
-                }
+                GeoTiffExporter.export(tiles.tileKeys(), tiles::loadTile, alignment, tif) { showProgress(it, "Exporting") }
                 files.add(copyToDownloads(tif))
                 tif.delete()
-                preview = previewMosaic(s, alignment)
+                preview = previewMosaic(tiles, alignment)
                 heading = "Saved to Downloads"
                 text = (if (pins.isEmpty()) "" else "Includes ${pins.size} ${if (pins.size == 1) "pin" else "pins"}. ") +
+                    (if (refined == null) "The photos could not be lined up, so this is the map as you saw it live. " else "") +
                     gpsSummary(alignment) +
                     "Check the position against other imagery before tracing."
             }

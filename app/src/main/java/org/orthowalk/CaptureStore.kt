@@ -27,7 +27,7 @@ class CaptureStore(val dir: File) {
     private val pendingTiles = ConcurrentHashMap<TileKey, ByteArray>()
     private val pendingFrames = AtomicInteger()
     private val tileDir = File(dir, "tiles").apply { mkdirs() }
-    private val frameDir = File(dir, "frames").apply { mkdirs() }
+    private val frameDir by lazy { File(dir, "frames").apply { mkdirs() } }
     private var frameCount = 0
 
     @Volatile

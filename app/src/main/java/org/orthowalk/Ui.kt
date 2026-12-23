@@ -312,9 +312,9 @@ class ResultView(context: Context) : LinearLayout(context) {
         }, null)
     }
 
-    fun progress(percent: Int) {
-        if (percent == 0) image.setImageBitmap(null)
-        title.text = "Exporting"
+    fun progress(percent: Int, stage: String) {
+        image.setImageBitmap(null)
+        title.text = stage
         body.text = "Keep the app open until this finishes."
         bar.progress = percent
         bar.visibility = VISIBLE

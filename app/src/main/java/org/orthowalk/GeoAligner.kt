@@ -62,7 +62,7 @@ data class Alignment(
  * averaged compass heading acts as a prior and GPS takes over as the walk gets longer.
  */
 class GeoAligner {
-    data class Fix(val x: Double, val z: Double, val lat: Double, val lon: Double, val accuracy: Double)
+    data class Fix(val x: Double, val z: Double, val lat: Double, val lon: Double, val accuracy: Double, val t: Long = 0)
 
     private val fixes = ArrayList<Fix>()
     private var sinSum = 0.0
@@ -83,6 +83,22 @@ class GeoAligner {
 
     @Synchronized
     fun addFix(fix: Fix) { fixes.add(fix) }
+
+    /** A copy with the walked path corrected for tracking drift. */
+    @Synchronized
+    fun corrected(track: Track): GeoAligner {
+        val out = GeoAligner()
+        for (f in fixes) {
+            val (x, z) = track.place(f.t, f.x, f.z)
+            out.fixes.add(f.copy(x = x, z = z))
+        }
+        // Turning the AR world by some angle in (x, z) adds that angle to its yaw.
+        val c = cos(track.meanTurn); val s = sin(track.meanTurn)
+        out.sinSum = sinSum * c + cosSum * s
+        out.cosSum = cosSum * c - sinSum * s
+        out.compassCount = compassCount
+        return out
+    }
 
     /** One estimate of the AR-to-east/north yaw (radians, counter-clockwise, true north). */
     @Synchronized

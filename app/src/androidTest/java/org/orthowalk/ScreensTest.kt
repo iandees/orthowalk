@@ -84,6 +84,6 @@ class ScreensTest {
                     "Check the position against other imagery before tracing.", preview, true)
             }
         }
-        render("exporting", 2200) { ResultView(it).apply { progress(45) } }
+        render("exporting", 2200) { ResultView(it).apply { progress(45, "Lining up the photos") } }
     }
 }
