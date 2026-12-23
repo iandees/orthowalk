@@ -54,3 +54,7 @@ then add `http://localhost:8000/{z}/{x}/{y}.png` as custom imagery.
 
     ./gradlew installDebug            # needs JDK 17+ and the Android SDK
     ./gradlew testDebugUnitTest       # geometry and GeoTIFF tests
+
+## License
+
+MIT. See [LICENSE](LICENSE).
