@@ -95,6 +95,8 @@ class OrthoRenderer(
     private var dragStart: FloatArray? = null
     private var dragAt: FloatArray? = null
     private val dot = floatBuffer(2)
+    /** Called on the GL thread when a drag was too far off to be a refinement. */
+    @Volatile var onPinMoved: () -> Unit = {}
     @Volatile var pinType = PinType.PRESETS[0]
 
     // --- Inputs from other threads ---
@@ -195,7 +197,7 @@ class OrthoRenderer(
         val pin = selected
         if (at != null && pin != null) {
             sighting(at[0], at[1], dragInMap, seen)?.let {
-                pin.add(it)
+                if (pin.add(it)) onPinMoved()
                 store?.savePins(pins)
             }
         }

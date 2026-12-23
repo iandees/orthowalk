@@ -165,6 +165,9 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             }
         })
         window.insetsController?.setSystemBarsAppearance(APPEARANCE_LIGHT_NAVIGATION_BARS, APPEARANCE_LIGHT_NAVIGATION_BARS)
+        renderer.onPinMoved = {
+            runOnUiThread { Toast.makeText(this, "Pin moved. Earlier angles no longer count.", Toast.LENGTH_LONG).show() }
+        }
         updateButtons()
         captureDeck.setProgress("Ready", "Tap the pink button to start")
         captureDeck.setGps("No GPS yet", "Best outdoors")

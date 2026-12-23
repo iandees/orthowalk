@@ -39,6 +39,28 @@ class PinsTest {
         assertEquals(1, pin.views)
     }
 
+    @Test fun draggingToAnotherTreeMovesThePinInsteadOfAveraging() {
+        // From a real walk: placed on one tree, dragged onto its neighbour 2.3 m away, then dragged back.
+        val pin = Pin(5, PinType.PRESETS[0], Pin.onMap(0.166f, -0.5f, -5.824f))
+        fun sighting(ox: Float, oz: Float, dx: Float, dy: Float, dz: Float, range: Float, sigma: Float) =
+            Sighting(floatArrayOf(ox, -0.1f, oz), floatArrayOf(dx, dy, dz), range, sigma)
+        assertTrue(pin.add(sighting(-1.482f, -5.622f, 0.018f, -0.607f, -0.794f, 2.353f, 0.085f)))
+        assertEquals(-1.44f, pin.fix.x, 0.05f); assertEquals(-7.49f, pin.fix.z, 0.05f)
+        assertTrue(pin.add(sighting(-1.152f, -5.436f, 0.661f, -0.703f, -0.261f, 2.033f, 0.071f)))
+        assertEquals(0.19f, pin.fix.x, 0.05f); assertEquals(-5.97f, pin.fix.z, 0.05f)
+        assertTrue("sigma ${pin.fix.sigma}", pin.fix.sigma < 0.1f)
+        pin.undo()
+        assertEquals(-7.49f, pin.fix.z, 0.05f)
+        // A second look at the same tree still refines.
+        assertFalse(pin.add(sighting(-1.771f, -8.712f, 0.203f, -0.745f, 0.636f, 1.815f, 0.063f)))
+        assertEquals(2, pin.views)
+    }
+
+    @Test fun guessedRangeIsNotTreatedAsAMove() {
+        val pin = Pin(1, PinType.PRESETS[0], look(0f, 0f, 3f, 2f, -15f, 5f, 20f))
+        assertFalse(pin.add(look(8f, 0f, 3f, 0.5f, -15f, 5f, 20f)))
+    }
+
     @Test fun lookUsesDepthThenGroundThenGuess() {
         // Straight down from 1.5 m.
         val shot = Shot(

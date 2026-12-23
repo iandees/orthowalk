@@ -29,6 +29,8 @@ class Sighting(
     val origin: FloatArray, val direction: FloatArray, // unit vector, AR world
     val range: Float, val rangeSigma: Float,
     val onMap: Boolean = false,
+    /** Set if this put the pin somewhere else, so earlier sightings no longer count. */
+    val restart: Boolean = false,
 ) {
     val y get() = origin[1] + range * direction[1]
 }
@@ -46,7 +48,15 @@ class Pin(val id: Int, var type: PinType, first: Sighting) {
     val viewpoints get() = active(sightings).filter { !it.onMap }.map { floatArrayOf(it.origin[0] - fix.x, it.origin[2] - fix.z) }
     val canUndo get() = sightings.size > 1
 
-    fun add(s: Sighting) { sightings.add(s); fix = solve(sightings) }
+    /** Returns true if the sighting is so far off that it moves the pin instead of refining it. */
+    fun add(s: Sighting): Boolean {
+        val before = fix
+        val alone = solve(listOf(s))
+        val moved = !s.onMap && hypot(alone.x - before.x, alone.z - before.z) > MIN_JUMP && misfit(active(sightings) + s) > MAX_MISFIT
+        sightings.add(if (moved) Sighting(s.origin, s.direction, s.range, s.rangeSigma, s.onMap, restart = true) else s)
+        fix = solve(sightings)
+        return moved
+    }
 
     fun undo() {
         if (!canUndo) return
@@ -61,25 +71,35 @@ class Pin(val id: Int, var type: PinType, first: Sighting) {
             JSONObject().put("origin", JSONArray(s.origin.map { it.toDouble() }))
                 .put("direction", JSONArray(s.direction.map { it.toDouble() }))
                 .put("range", s.range.toDouble()).put("range_sigma", s.rangeSigma.toDouble()).put("on_map", s.onMap)
+                .put("restart", s.restart)
         }))
 
     companion object {
         /** Finger placement plus tracking error, in radians, and a floor in metres. */
         private const val ANGLE_SIGMA = 0.012f
         private const val MIN_SIGMA = 0.03f
+        /** A drag this far (metres) that also fits this badly was aimed at something else. */
+        private const val MIN_JUMP = 0.4f
+        private const val MAX_MISFIT = 9.0
 
-        private fun active(all: List<Sighting>) = all.subList(max(0, all.indexOfLast { it.onMap }), all.size)
+        private fun active(all: List<Sighting>) = all.subList(max(0, all.indexOfLast { it.onMap || it.restart }), all.size)
 
         /**
          * Weighted least squares over each sighting's horizontal position and uncertainty. Height is
          * ignored on purpose: a trunk or corner is a vertical line, so different sightings may aim at
          * different heights on it and still cross in the same place.
          */
-        fun solve(all: List<Sighting>): PinFix {
+        fun solve(all: List<Sighting>): PinFix = fit(all).first
+
+        /** How badly the sightings disagree: about 1 if they fit their stated errors. */
+        private fun misfit(all: List<Sighting>) = fit(all).second
+
+        private fun fit(all: List<Sighting>): Pair<PinFix, Double> {
             val use = active(all)
             var x = use[0].origin[0] + use[0].range * use[0].direction[0]
             var z = use[0].origin[2] + use[0].range * use[0].direction[2]
             var sigma = 0f
+            var disagreement = 1.0
             repeat(4) { // Aiming error depends on the distance to the answer.
                 var a = 0.0; var b = 0.0; var c = 0.0; var p = 0.0; var q = 0.0
                 val info = use.map { s ->
@@ -107,10 +127,11 @@ class Pin(val id: Int, var type: PinType, first: Sighting) {
                 // Largest axis of the error ellipse, widened if the sightings disagree.
                 val half = (a + c) / 2
                 val spread = 1 / (half - sqrt((a - c) * (a - c) / 4 + b * b))
-                sigma = sqrt(spread * max(1.0, if (use.size > 1) misfit / (2 * use.size - 2) else 1.0)).toFloat()
+                if (use.size > 1) disagreement = misfit / (2 * use.size - 2)
+                sigma = sqrt(spread * max(1.0, disagreement)).toFloat()
                 x = nx.toFloat(); z = nz.toFloat()
             }
-            return PinFix(x, z, sigma)
+            return PinFix(x, z, sigma) to disagreement
         }
 
         fun onMap(x: Float, y: Float, z: Float) =
