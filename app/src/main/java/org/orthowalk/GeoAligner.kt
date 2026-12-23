@@ -95,7 +95,7 @@ class GeoAligner {
         if (fixes.isEmpty()) return null
         val frame = LocalFrame(fixes[0].lat, fixes[0].lon)
         var sw = 0.0; var mx = 0.0; var my = 0.0; var me = 0.0; var mn = 0.0
-        fun weight(f: Fix) = GPS_INDEPENDENCE / (f.accuracy * f.accuracy).coerceAtLeast(1.0)
+        fun weight(f: Fix) = f.accuracy.coerceAtLeast(BEST_ACCURACY).let { GPS_INDEPENDENCE / (it * it) }
         for (f in fixes) {
             val w = weight(f)
             sw += w; mx += w * f.x; my -= w * f.z
@@ -153,6 +153,8 @@ class GeoAligner {
     companion object {
         /** Treat ten 1 Hz fixes as about one independent measurement. */
         const val GPS_INDEPENDENCE = 0.1
+        /** Phones sometimes claim 0.5 m for a few fixes; believing that lets them outvote all the others. */
+        const val BEST_ACCURACY = 3.0
         val COMPASS_SIGMA = Math.toRadians(10.0)
 
         fun wrap(a: Double): Double {

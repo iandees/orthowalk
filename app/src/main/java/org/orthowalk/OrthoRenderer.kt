@@ -78,6 +78,7 @@ class OrthoRenderer(
     private val enuFromDevice = FloatArray(9)
     private var compassTime = 0L
     private var lastCompassUse = 0L
+    @Volatile private var lastYaw: Double? = null
     @Volatile private var declination: Double? = null
 
     /** What was on screen for one frame, so touches can be interpreted against it. */
@@ -120,6 +121,7 @@ class OrthoRenderer(
             JSONObject().put("t_ns", loc.elapsedRealtimeNanos).put("lat", loc.latitude).put("lon", loc.longitude)
                 .put("alt", loc.altitude).put("accuracy", loc.accuracy.toDouble())
                 .put("ar_x", at.x.toDouble()).put("ar_z", at.z.toDouble())
+                .put("compass_yaw", lastYaw) // left out while there is none
         )
         return true
     }
@@ -130,6 +132,8 @@ class OrthoRenderer(
     fun begin(newStore: CaptureStore) {
         mosaic.clear()
         trail.clear()
+        aligner.reset() // Earlier fixes may belong to another capture, or to an AR world that has since moved.
+        lastYaw = null
         frameCount = 0
         lastMosaic = null
         lastSaved = null
@@ -541,7 +545,9 @@ class OrthoRenderer(
         val p = frame.androidSensorPose
         val x = p.xAxis; val y = p.yAxis; val z = p.zAxis
         val ar = floatArrayOf(x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2])
-        aligner.addCompassYaw(GeoAligner.yawFromRotations(enu, ar, decl))
+        val yaw = GeoAligner.yawFromRotations(enu, ar, decl)
+        aligner.addCompassYaw(yaw)
+        lastYaw = yaw
         lastCompassUse = now
     }
 
