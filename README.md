@@ -17,6 +17,10 @@ Android app that builds a live orthomosaic of the ground as you walk, for tracin
 Position comes from phone GPS, so expect an offset of a few metres and possibly a few degrees of
 rotation. Longer walks under open sky fit better. Align with trusted imagery before tracing.
 
+To line the map up with aerial imagery by hand (needs GDAL):
+
+    uv run tools/align.py orthowalk-*.tif orthowalk-*-pins.geojson
+
 To serve the result as tiles for iD or JOSM:
 
     gdal2tiles.py --xyz -z 16-24 orthowalk-*.tif tiles

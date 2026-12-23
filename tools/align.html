@@ -1,0 +1,52 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width"><title>Line up an OrthoWalk map</title>
+<link rel=stylesheet href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+html,body{height:100%;margin:0;font:15px/1.4 system-ui,sans-serif}#m{position:absolute;inset:0 300px 0 0;background:#20262b}
+#p{position:absolute;inset:0 0 0 auto;width:260px;padding:20px;overflow:auto;background:#fff;color:#1b1f22}
+h1{font-size:20px;margin:0 0 8px}label{display:block;margin:14px 0 2px}input[type=range]{width:100%}output{float:right;font-variant-numeric:tabular-nums}
+button{font:inherit;padding:10px 14px;border-radius:6px;border:1px solid #888;background:#fff;cursor:pointer}#save{background:#C9105F;border-color:#C9105F;color:#fff;font-weight:600}
+.check{margin:8px 0}small{color:#555;display:block}#ortho{position:absolute;left:0;top:0;transform-origin:0 0;max-width:none;cursor:move}.locked #ortho{pointer-events:none}#msg{overflow-wrap:anywhere}
+</style>
+<div id=m></div><div id=p>
+<h1>Line up the map</h1><p>Turn on imagery, then drag the picture until it matches. Use fixed things on the ground, such as paving or a kerb. Roofs lean in aerial photos.</p>
+<label class=check><input type=checkbox id=img> Aerial imagery (Esri)</label><label class=check><input type=checkbox id=osm> OpenStreetMap</label>
+<small>These load from the internet, which tells those services the area you're looking at.</small>
+<label class=check><input type=checkbox id=move checked> Dragging moves the picture</label>
+<label for=op>Picture strength <output id=opo></output></label><input id=op type=range min=0 max=1 step=.05 value=.7>
+<label for=rot>Turn clockwise <output id=roto></output></label><input id=rot type=range min=-20 max=20 step=.1 value=0>
+<label for=sc>Size <output id=sco></output></label><input id=sc type=range min=.9 max=1.1 step=.002 value=1>
+<small>Leave at 100% unless both ends clearly don't fit.</small>
+<p id=shift></p><small>Arrow keys nudge 10 cm, or 1 m with Shift.</small>
+<p><button id=save>Save corrected files</button> <button id=reset>Reset</button></p><p id=msg role=status></p></div>
+<script>
+const R=6378137,$=i=>document.getElementById(i),T={dx:0,dy:0,turn:0,scale:1};
+const ll=(x,y)=>L.latLng((2*Math.atan(Math.exp(y/R))-Math.PI/2)*180/Math.PI,x/R*180/Math.PI),xy=p=>[R*p.lng*Math.PI/180,R*Math.log(Math.tan(Math.PI/4+p.lat*Math.PI/360))];
+fetch('meta.json').then(r=>r.json()).then(M=>{
+  const[x0,res,,y0]=M.gt,w=M.w*res,h=M.h*res,cx=x0+w/2,cy=y0-h/2,k=1/Math.cosh(cy/R); // k: ground metres per mercator metre
+  const m=L.map('m',{maxZoom:25,zoomSnap:.25,zoomAnimation:false,keyboard:false}).fitBounds([ll(x0,y0-h),ll(x0+w,y0)]);
+  const base={img:L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:19,maxZoom:25,attribution:'Esri World Imagery'}),
+    osm:L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxNativeZoom:19,maxZoom:25,attribution:'&copy; OpenStreetMap contributors'})};
+  L.control.scale().addTo(m);
+  const im=new Image;im.id='ortho';im.src='preview.png';im.draggable=false;m.getPanes().overlayPane.append(im);
+  const go=(x,y)=>{const a=-T.turn*Math.PI/180,c=T.scale*Math.cos(a),s=T.scale*Math.sin(a);x-=cx;y-=cy;return ll(cx+T.dx+c*x-s*y,cy+T.dy+s*x+c*y)};
+  const pins=M.pins.map(p=>{const q=xy(L.latLng(p.lat,p.lon));return[q,L.circleMarker([p.lat,p.lon],{radius:6,color:'#fff',weight:2,fillColor:'#C9105F',fillOpacity:1}).bindTooltip(p.name).addTo(m)]});
+  const draw=()=>{
+    const o=m.latLngToLayerPoint(go(x0,y0)),a=m.latLngToLayerPoint(go(x0+w,y0)),b=m.latLngToLayerPoint(go(x0,y0-h));
+    // Layer points are rounded, so measure across the whole picture.
+    im.style.transform=`matrix(${(a.x-o.x)/M.pw},${(a.y-o.y)/M.pw},${(b.x-o.x)/M.ph},${(b.y-o.y)/M.ph},${o.x},${o.y})`;im.style.opacity=$('op').value;
+    pins.forEach(([q,c])=>c.setLatLng(go(...q)));
+    $('opo').value=Math.round($('op').value*100)+'%';$('roto').value=T.turn.toFixed(1)+'°';$('sco').value=(T.scale*100).toFixed(1)+'%';
+    $('shift').textContent=`Moved ${(T.dx*k).toFixed(1)} m east, ${(T.dy*k).toFixed(1)} m north`};
+  im.onload=draw;m.on('zoom viewreset moveend',draw);
+  for(const i of['img','osm'])$(i).onchange=e=>e.target.checked?base[i].addTo(m):base[i].remove();
+  $('move').onchange=e=>document.body.classList.toggle('locked',!e.target.checked);
+  $('op').oninput=draw;$('rot').oninput=e=>{T.turn=+e.target.value;draw()};$('sc').oninput=e=>{T.scale=+e.target.value;draw()};
+  let from;im.onpointerdown=e=>{from=xy(m.mouseEventToLatLng(e));im.setPointerCapture(e.pointerId);m.dragging.disable();e.stopPropagation()};
+  im.onpointermove=e=>{if(!from)return;const p=xy(m.mouseEventToLatLng(e));T.dx+=p[0]-from[0];T.dy+=p[1]-from[1];from=p;draw()};
+  im.onpointerup=im.onpointercancel=()=>{from=null;m.dragging.enable()};
+  addEventListener('keydown',e=>{const d={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,1],ArrowDown:[0,-1]}[e.key];if(!d||e.target.type==='range')return;
+    const n=(e.shiftKey?1:.1)/k;T.dx+=d[0]*n;T.dy+=d[1]*n;e.preventDefault();draw()});
+  $('reset').onclick=()=>{Object.assign(T,{dx:0,dy:0,turn:0,scale:1});$('rot').value=0;$('sc').value=1;draw()};
+  $('save').onclick=async()=>{$('msg').textContent='Saving…';try{const r=await fetch('save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(T)});
+    $('msg').textContent=await r.text()}catch(e){$('msg').textContent='Could not save. Is align.py still running?'}};
+});</script></html>
