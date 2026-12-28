@@ -61,7 +61,8 @@ then add `http://localhost:8000/{z}/{x}/{y}.png` as custom imagery.
     ./gradlew installDebug            # needs JDK 17 to 25 and the Android SDK
     ./gradlew testDebugUnitTest       # geometry and GeoTIFF tests
 
-Pushing a tag such as `v0.2` makes GitHub Actions build a signed APK and publish it as a release.
+To release, add a section to [CHANGELOG.md](CHANGELOG.md) and push a matching tag, such as `v0.4`.
+GitHub Actions then builds a signed APK and publishes it with those notes.
 
 ## Contributing
 
