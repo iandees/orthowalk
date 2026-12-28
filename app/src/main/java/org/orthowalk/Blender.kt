@@ -6,6 +6,9 @@ import android.opengl.GLUtils
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 /**
  * Draws the finished map from saved photos. Every pixel takes its fine detail from the photo with the
@@ -43,20 +46,16 @@ class Blender(private val photos: List<Photo>) {
             val wanted = batch.toSet()
             val tiles = LinkedHashMap<TileKey, Tile>()
             val seen = photos.filter { p -> near(p.shot).any { it in wanted } }
-            for (pass in 0..1) for ((i, photo) in seen.withIndex()) {
+            for (pass in 0..1) ahead(seen, { prepare(it, wanted, pass == 0) }) { i, photo, ready ->
                 progress(100 * (seen.size * pass + i) / (2 * seen.size) / batches.size + 100 * b / batches.size)
-                val mesh = photo.mesh()
-                val touched = touched(mesh).filter { it in wanted }
-                if (touched.isEmpty()) continue
-                // The second pass only needs blurred colour, so a small image will do.
-                val bitmap = photo.image(if (pass == 0) 1 else SMALL) ?: continue
+                val bitmap = ready.bitmap ?: return@ahead
                 load(texture[0], bitmap)
                 val blur = BLUR_PIXELS * bitmap.width / photo.shot.width
                 bitmap.recycle()
-                draw(photo, mesh, touched.map { it to tiles.getOrPut(it, ::create) }, if (pass == 0) best else average, pass == 0, blur)
+                draw(photo, ready.mesh, ready.touched.map { it to tiles.getOrPut(it, ::create) }, if (pass == 0) best else average, pass == 0, blur)
                 // Queue up too many photos and the driver silently drops some of them (seen on a Pixel 10 Pro).
                 glFinish()
-                if (pass == 0) mesh.forEachSample { x, z -> if (photo.shot.quality(x, z) > CLEARLY_SEEN) expected.add(square(x, z)) }
+                expected.addAll(ready.clear)
             }
             for ((key, tile) in tiles) {
                 val pixels = finish(tile)
@@ -81,6 +80,45 @@ class Blender(private val photos: List<Photo>) {
         progress(100)
     }
 
+    /** What drawing a photo needs. No [bitmap] means there is nothing to draw. [clear] are the squares it saw well. */
+    private class Ready(val mesh: SurfaceMesh, val touched: List<TileKey>, val bitmap: Bitmap?, val clear: Set<Long>)
+
+    private fun prepare(photo: Photo, wanted: Set<TileKey>, first: Boolean): Ready {
+        val mesh = photo.mesh()
+        val touched = touched(mesh).filter { it in wanted }
+        // The second pass only needs blurred colour, so a small image will do.
+        val bitmap = if (touched.isEmpty()) null else photo.image(if (first) 1 else SMALL)
+        return Ready(mesh, touched, bitmap, if (first && bitmap != null) clear(photo.shot, mesh) else emptySet())
+    }
+
+    /** Prepares photos on other threads, a few ahead of the one being drawn on this one. */
+    private fun ahead(photos: List<Photo>, prepare: (Photo) -> Ready, draw: (Int, Photo, Ready) -> Unit) {
+        val pool = Executors.newFixedThreadPool((Runtime.getRuntime().availableProcessors() - 2).coerceIn(1, AHEAD))
+        try {
+            val waiting = ArrayDeque<Future<Ready>>()
+            var next = 0
+            for ((i, photo) in photos.withIndex()) {
+                while (next < photos.size && next <= i + AHEAD) photos[next++].let { p -> waiting.add(pool.submit(Callable { prepare(p) })) }
+                draw(i, photo, waiting.removeFirst().get())
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private fun clear(shot: Shot, mesh: SurfaceMesh): Set<Long> {
+        val out = HashSet<Long>()
+        var last = Long.MIN_VALUE // Most samples fall in the same square as the one before.
+        mesh.forEachSample { x, z ->
+            val at = square(x, z)
+            if (at != last && (at in out || shot.quality(x, z) > CLEARLY_SEEN)) {
+                out.add(at)
+                last = at
+            }
+        }
+        return out
+    }
+
     /** Which [SQUARE] of the mosaic a place falls in. */
     private fun square(x: Float, z: Float): Long {
         val size = SQUARE * TileKey.METERS / TileKey.PX
@@ -98,9 +136,10 @@ class Blender(private val photos: List<Photo>) {
 
     private fun touched(mesh: SurfaceMesh): Set<TileKey> {
         val out = LinkedHashSet<TileKey>()
+        var last: TileKey? = null
         mesh.forEachSample { x, z ->
             val i = TileKey.index(x); val j = TileKey.index(z)
-            if (out.none { it.i == i && it.j == j }) out.add(TileKey(i, j))
+            if (last?.i != i || last?.j != j) last = TileKey(i, j).also { out.add(it) }
         }
         return out
     }
@@ -230,6 +269,8 @@ class Blender(private val photos: List<Photo>) {
         /** No photo is used further than this from the camera, in metres. */
         private const val REACH = 4f
         private const val SMALL = 4
+        /** Photos held ready to draw, at about 8 MB each. */
+        private const val AHEAD = 5
         /** For checking the result: squares this many pixels wide, that some photo saw at least this well. */
         private const val SQUARE = 16
         private const val CLEARLY_SEEN = 0.15f
