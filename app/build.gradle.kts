@@ -10,10 +10,20 @@ android {
         applicationId = "org.orthowalk"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = System.getenv("VERSION_CODE")?.toInt() ?: 1
+        versionName = System.getenv("VERSION_NAME") ?: "0.1"
         ndk { abiFilters += "arm64-v8a" } // OpenCV is large; every ARCore phone worth using is 64-bit.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    // Set by the release workflow. Without it, release APKs are left unsigned.
+    System.getenv("KEYSTORE_FILE")?.let { path ->
+        val release = signingConfigs.create("release") {
+            storeFile = file(path)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = "orthowalk"
+            keyPassword = System.getenv("KEYSTORE_PASSWORD")
+        }
+        buildTypes.getByName("release") { signingConfig = release }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

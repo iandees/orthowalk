@@ -2,6 +2,12 @@
 
 Android app that builds a live orthomosaic of the ground as you walk, for tracing in OpenStreetMap.
 
+## Install
+
+On an Android 11 or later phone that [supports ARCore](https://developers.google.com/ar/devices),
+download the APK from the [latest release](https://github.com/iandees/orthowalk/releases/latest) and
+open it. Android will ask you to allow installs from your browser.
+
 ## Use
 
 1. Tap the pink button and hold the phone out, tilted 30-45° forward of straight down. That covers
@@ -54,6 +60,8 @@ then add `http://localhost:8000/{z}/{x}/{y}.png` as custom imagery.
 
     ./gradlew installDebug            # needs JDK 17 to 25 and the Android SDK
     ./gradlew testDebugUnitTest       # geometry and GeoTIFF tests
+
+Pushing a tag such as `v0.2` makes GitHub Actions build a signed APK and publish it as a release.
 
 ## License
 
