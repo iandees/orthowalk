@@ -1,8 +1,7 @@
 package org.orthowalk
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.opengl.GLES30.*
-import android.opengl.GLUtils
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -40,6 +39,10 @@ class SavedFrame(val file: File, val t: Long, val shot: Shot, private val dir: F
         ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(mm)
         DepthMap(d.getInt("width"), d.getInt("height"), mm, floats(d.getJSONArray("image_u")), floats(d.getJSONArray("image_v")))
     }
+
+    /** The photo, shrunk by [shrink] (a power of two). */
+    fun image(shrink: Int = 1): Bitmap? =
+        BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = shrink; inScaled = false })
 
     companion object {
         fun readAll(dir: File): List<SavedFrame> = File(dir, "frames.jsonl").takeIf { it.exists() }?.readLines().orEmpty()
@@ -115,30 +118,55 @@ class Refiner(private val frames: List<SavedFrame>) {
     private fun <A, B> java.util.concurrent.ExecutorService.map(items: List<A>, done: (Int) -> Unit, work: (A) -> B): List<B> =
         items.map { submit(Callable { work(it) }) }.mapIndexed { i, f -> f.get().also { done(i) } }
 
-    /** Redraws the mosaic from the photos at their corrected positions. */
-    fun render(store: CaptureStore, progress: (Int) -> Unit) = offscreenGl {
-        val mosaic = Mosaic(photos = true).apply { createGl() }
-        val texture = IntArray(1)
-        glGenTextures(1, texture, 0)
-        for ((i, frame) in frames.withIndex()) {
-            val bitmap = BitmapFactory.decodeFile(frame.file.path) ?: continue
-            glActiveTexture(GL_TEXTURE0)
-            glBindTexture(GL_TEXTURE_2D, texture[0])
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
-            GLUtils.texImage2D(GL_TEXTURE_2D, 0, bitmap, 0)
-            bitmap.recycle()
-            val shot = track.moves[i].apply(frame.shot)
-            mosaic.add(shot, SurfaceMesh.build(shot, frame.readDepth()), texture[0], store)
-            progress(100 * (i + 1) / frames.size)
+    /** Redraws the mosaic from the photos at their corrected positions, evening out brightness between them. */
+    fun render(store: CaptureStore, progress: (Int) -> Unit) {
+        val shots = frames.indices.map { track.moves[it].apply(frames[it].shot) }
+        val pool = Executors.newFixedThreadPool((Runtime.getRuntime().availableProcessors() - 2).coerceIn(1, 5))
+        val gains = try {
+            Brightness.solve(pool.map(frames.indices.toList(), { progress(20 * it / frames.size) }) { sample(frames[it], shots[it]) })
+        } finally {
+            pool.shutdownNow()
         }
-        mosaic.flush(store)
-        mosaic.clear()
-        glDeleteTextures(1, texture, 0)
-        val error = glGetError()
-        check(error == GL_NO_ERROR) { "GL error $error" }
+        val photos = frames.indices.map { i ->
+            Blender.Photo(shots[i], gains[i], { SurfaceMesh.build(shots[i], frames[i].readDepth()) }) { frames[i].image(it) }
+        }
+        offscreenGl { Blender(photos).draw(store) { progress(20 + 80 * it / 100) } }
+    }
+
+    /** The colours of the ground in a photo, in 10 cm squares, skipping whatever stands above it. */
+    private fun sample(frame: SavedFrame, shot: Shot): Brightness.Sample {
+        val none = Brightness.Sample(LongArray(0), FloatArray(0))
+        val bitmap = frame.image(8) ?: return none
+        val w = bitmap.width; val h = bitmap.height
+        val argb = IntArray(w * h).also { bitmap.getPixels(it, 0, w, 0, 0, w, h) }
+        bitmap.recycle()
+        val depth = frame.readDepth()
+        val cells = ArrayList<Long>(); val log = ArrayList<Float>()
+        val ray = FloatArray(3)
+        val i0 = Math.floor(shot.x / SQUARE.toDouble()).toInt(); val j0 = Math.floor(shot.z / SQUARE.toDouble()).toInt()
+        val reach = (REACH / SQUARE).toInt()
+        for (i in i0 - reach..i0 + reach) for (j in j0 - reach..j0 + reach) {
+            val x = (i + 0.5f) * SQUARE; val z = (j + 0.5f) * SQUARE
+            if (shot.quality(x, z) < 0.12f) continue
+            val (u, v) = shot.pixel(x, z) ?: continue
+            if (depth != null) {
+                frame.shot.ray(u, v, ray)
+                val ground = frame.shot.groundDepth(ray) ?: continue
+                if (abs((depth.at(u, v) ?: continue) - ground) > 0.12f) continue
+            }
+            val col = (u / shot.width * w).toInt(); val row = (v / shot.height * h).toInt()
+            if (col < 2 || row < 2 || col > w - 3 || row > h - 3) continue
+            val sum = IntArray(3)
+            for (r in row - 2..row + 2) for (c in col - 2..col + 2) {
+                val p = argb[r * w + c]
+                sum[0] += p shr 16 and 255; sum[1] += p shr 8 and 255; sum[2] += p and 255
+            }
+            if (sum.min() < 12 * 25 || sum.max() > 243 * 25) continue // too dark or blown out to compare
+            cells.add(cell(i, j))
+            for (s in sum) log.add(Brightness.log(s / 25f))
+        }
+        val order = cells.indices.sortedBy { cells[it] }
+        return Brightness.Sample(LongArray(order.size) { cells[order[it]] }, FloatArray(3 * order.size) { log[3 * order[it / 3] + it % 3] })
     }
 
     /** The photo a sighting was made against: for a spot on the map, the one that had drawn it. */
@@ -284,6 +312,7 @@ class Refiner(private val frames: List<SavedFrame>) {
         const val REACH = 2.6 // metres either side of the camera
         const val MAX_RANGE = 3.2
         const val CELL = 20
+        const val SQUARE = 0.1f // metres
         const val FEATURES = 1800
         const val NEAR = 3
         const val REVISIT_NANOS = 8_000_000_000L

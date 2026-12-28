@@ -18,14 +18,20 @@ class Shot(
 ) {
     val heightAboveGround get() = y - ground.y(x, z)
 
-    /** 0 when the ground point isn't usefully visible, else (height / distance)^3 in (0, 1]. */
-    fun quality(px: Float, pz: Float): Float {
+    /** The image pixel (u, v) that shows a ground point, or null if it is out of view. */
+    fun pixel(px: Float, pz: Float): FloatArray? {
         val dx = px - x; val dy = ground.y(px, pz) - y; val dz = pz - z
         val depth = -(rotation[6] * dx + rotation[7] * dy + rotation[8] * dz)
-        if (depth < 0.1f) return 0f
+        if (depth < 0.1f) return null
         val u = cx + fx * (rotation[0] * dx + rotation[1] * dy + rotation[2] * dz) / depth
         val v = cy - fy * (rotation[3] * dx + rotation[4] * dy + rotation[5] * dz) / depth
-        if (u < 0 || v < 0 || u > width || v > height) return 0f
+        return if (u < 0 || v < 0 || u > width || v > height) null else floatArrayOf(u, v)
+    }
+
+    /** 0 when the ground point isn't usefully visible, else (height / distance)^3 in (0, 1]. */
+    fun quality(px: Float, pz: Float): Float {
+        if (pixel(px, pz) == null) return 0f
+        val dx = px - x; val dy = ground.y(px, pz) - y; val dz = pz - z
         val c = heightAboveGround / sqrt(dx * dx + dy * dy + dz * dz)
         return if (c < MIN_COS) 0f else c * c * c
     }
@@ -54,10 +60,9 @@ class Shot(
 
 /**
  * The mosaic: ground tiles held as GPU textures. Alpha stores view quality, and a depth buffer
- * holding (1 - quality) makes the GPU keep the best-ever view of every pixel. Draws from the
- * live camera, or from ordinary textures if [photos] is set. GL thread only.
+ * holding (1 - quality) makes the GPU keep the best-ever view of every pixel. GL thread only.
  */
-class Mosaic(private val photos: Boolean = false) {
+class Mosaic {
     private class Tile(val texture: Int, val depth: Int, val fbo: Int) { var dirty = false }
 
     private val tiles = LinkedHashMap<TileKey, Tile>()
@@ -73,7 +78,7 @@ class Mosaic(private val photos: Boolean = false) {
 
     fun createGl() {
         tiles.clear() // Names from a lost context are already gone.
-        capture = Program(CAPTURE_VERTEX, if (photos) CAPTURE_PHOTO else CAPTURE)
+        capture = Program(CAPTURE_VERTEX, CAPTURE)
         restore = Program(QUAD, RESTORE)
         view = Program(VIEW_VERTEX, VIEW)
     }
@@ -100,7 +105,7 @@ class Mosaic(private val photos: Boolean = false) {
         glViewport(0, 0, TileKey.PX, TileKey.PX)
         capture.use()
         glActiveTexture(GL_TEXTURE0)
-        glBindTexture(if (photos) GL_TEXTURE_2D else GL_TEXTURE_EXTERNAL_OES, cameraTexture)
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, cameraTexture)
         glUniform1i(capture.u("uCam"), 0)
         glUniformMatrix3fv(capture.u("uRot"), 1, true, shot.rotation, 0)
         glUniform3f(capture.u("uPos"), shot.x, shot.y, shot.z)
@@ -306,9 +311,6 @@ void main() {
   }
   outColor = vec4(sum / 16.0, q);
 }"""
-
-        val CAPTURE_PHOTO = CAPTURE.replace("#extension GL_OES_EGL_image_external_essl3 : require\n", "")
-            .replace("samplerExternalOES", "sampler2D")
 
         const val RESTORE = """#version 300 es
 precision highp float;
