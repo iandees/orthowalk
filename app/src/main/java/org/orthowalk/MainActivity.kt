@@ -20,6 +20,7 @@ import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
@@ -65,7 +66,9 @@ import org.json.JSONObject
 
 class MainActivity : Activity(), SensorEventListener, LocationListener {
     private val aligner = GeoAligner()
-    private val renderer = OrthoRenderer(aligner) { s -> runOnUiThread { showStatus(s) } }
+    private val renderer = OrthoRenderer(aligner, { getSystemService(PowerManager::class.java).currentThermalStatus }) { s ->
+        runOnUiThread { showStatus(s) }
+    }
     private lateinit var surface: GLSurfaceView
     private lateinit var banner: TextView
     private lateinit var emptyMap: TextView

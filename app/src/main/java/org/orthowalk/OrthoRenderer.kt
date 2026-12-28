@@ -44,6 +44,8 @@ data class Status(
 /** Runs ARCore, feeds the mosaic, and draws the camera view (top) and the live map (bottom). */
 class OrthoRenderer(
     private val aligner: GeoAligner,
+    /** How hot the phone is, from 0 (fine) to 6 (about to shut down). */
+    private val heat: () -> Int,
     private val onStatus: (Status) -> Unit,
 ) : GLSurfaceView.Renderer {
     @Volatile var session: Session? = null
@@ -51,6 +53,7 @@ class OrthoRenderer(
     @Volatile var mapHalfWidth = 3f
 
     @Volatile private var store: CaptureStore? = null
+    private var log: CaptureLog? = null
     private val mosaic = Mosaic()
     private val ground = GroundEstimator()
     private var cameraTexture = 0
@@ -143,6 +146,7 @@ class OrthoRenderer(
         selected = null
         cancelDrag()
         nextPin = 1
+        log = CaptureLog(heat) { newStore.log("events.jsonl", it) }
         store = newStore
     }
 
@@ -151,6 +155,8 @@ class OrthoRenderer(
         flush()
         mosaic.clear() // Its tiles are on disk now, and lining up the photos needs the GPU memory.
         trail.clear()
+        log?.summarize()
+        log = null
         store = null
         selected = null
         cancelDrag()
@@ -385,13 +391,15 @@ class OrthoRenderer(
         drawMap(camera, shot)
         drawPins(map = true)
         store?.error?.let { message = "Storage error: $it"; good = false }
-        report(message, good)
+        report(message, good, depth != null, fresh)
     }
 
     /** Returns false if the image was too dark to use, for example with the lens covered. */
     private fun capture(frame: Frame, pose: Pose, shot: Shot, depth: DepthMap?, store: CaptureStore): Boolean {
         val draw = moved(lastMosaic, pose, 0.12f, 6f)
-        val save = moved(lastSaved, pose, 0.35f, 15f) && !store.busy
+        val due = moved(lastSaved, pose, 0.35f, 15f)
+        val save = due && !store.busy
+        if (due && !save) log?.busy()
         if (!draw && !save) return true
         try {
             frame.acquireCameraImage().use { image ->
@@ -407,9 +415,9 @@ class OrthoRenderer(
                     frameCount++
                 }
             }
-        } catch (_: NotYetAvailableException) {
-        } catch (_: DeadlineExceededException) {
-        } catch (_: ResourceExhaustedException) {
+        } catch (_: NotYetAvailableException) { log?.noImage()
+        } catch (_: DeadlineExceededException) { log?.noImage()
+        } catch (_: ResourceExhaustedException) { log?.noImage()
         }
         return true
     }
@@ -633,7 +641,9 @@ class OrthoRenderer(
         return SelectedPin("${pin.type.label} ${pin.id}", iconFor(pin.type), pin.fix.sigma, pin.canUndo, bearings)
     }
 
-    private fun report(message: String, good: Boolean) {
+    /** Called once for every frame drawn. */
+    private fun report(message: String, good: Boolean, depth: Boolean = false, fresh: Boolean = true) {
+        log?.frame(SystemClock.elapsedRealtimeNanos(), if (!recording) "Paused" else if (fresh) message else null, depth)
         val now = SystemClock.elapsedRealtime()
         if (now - lastStatus < 200) return
         lastStatus = now
