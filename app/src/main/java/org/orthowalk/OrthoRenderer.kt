@@ -22,6 +22,7 @@ import com.google.ar.core.exceptions.MetadataNotFoundException
 import com.google.ar.core.exceptions.NotYetAvailableException
 import com.google.ar.core.exceptions.ResourceExhaustedException
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.acos
@@ -38,7 +39,7 @@ data class SelectedPin(
 
 data class Status(
     val message: String, val good: Boolean, val squareMeters: Float, val frames: Int,
-    val pins: Int, val selected: SelectedPin?,
+    val pins: Int, val selected: SelectedPin?, /** Thinly covered strips, shown on the map. */ val gaps: Int,
 )
 
 /** Runs ARCore, feeds the mosaic, and draws the camera view (top) and the live map (bottom). */
@@ -55,11 +56,16 @@ class OrthoRenderer(
     @Volatile private var store: CaptureStore? = null
     private var log: CaptureLog? = null
     private val mosaic = Mosaic()
+    @Volatile private var gaps = Gaps()
+    /** Looks for gaps after each photo, so that drawing never waits for it. */
+    private val gapFinder = Executors.newSingleThreadExecutor()
+    val gapCount get() = gaps.found.count
     private val ground = GroundEstimator()
     private var cameraTexture = 0
     private lateinit var background: Program
     private lateinit var lines: Program
     private lateinit var markers: Program
+    private lateinit var strips: Program
     private var width = 1
     private var height = 1
     private val mapHeight get() = height * 45 / 100
@@ -137,6 +143,7 @@ class OrthoRenderer(
     fun begin(newStore: CaptureStore) {
         mosaic.clear()
         trail.clear()
+        gaps = Gaps()
         aligner.reset() // Earlier fixes may belong to another capture, or to an AR world that has since moved.
         lastYaw = null
         frameCount = 0
@@ -155,6 +162,7 @@ class OrthoRenderer(
         flush()
         mosaic.clear() // Its tiles are on disk now, and lining up the photos needs the GPU memory.
         trail.clear()
+        gaps = Gaps()
         log?.summarize()
         log = null
         store = null
@@ -298,6 +306,7 @@ class OrthoRenderer(
         background = Program(BACKGROUND_VERTEX, BACKGROUND)
         lines = Program(LINE_VERTEX, LINE)
         markers = Program(MARKER_VERTEX, MARKER)
+        strips = Program(STRIP_VERTEX, STRIP)
         mosaic.createGl()
     }
 
@@ -413,6 +422,8 @@ class OrthoRenderer(
                     store.saveFrame(image, shot, pose.rotationQuaternion, frame.timestamp, depth)
                     lastSaved = pose
                     frameCount++
+                    val current = gaps
+                    gapFinder.execute { current.add(shot, SurfaceMesh.build(shot, depth)) }
                 }
             }
         } catch (_: NotYetAvailableException) { log?.noImage()
@@ -606,6 +617,7 @@ class OrthoRenderer(
         glEnable(GL_SCISSOR_TEST)
         glScissor(0, 0, width, mapHeight)
         mosaic.draw(mapMatrix, Plane(0f, 0f, 0f), tint = false)
+        drawGaps()
         val skip = maxOf(0, trail.size - 4096 * 2)
         val path = FloatArray(trail.size - skip) { trail[skip + it] }
         drawLine(path, path.size, GL_LINE_STRIP, 0.04f, 0.38f, 0.72f)
@@ -617,6 +629,27 @@ class OrthoRenderer(
             }
         }
         glDisable(GL_SCISSOR_TEST)
+    }
+
+    /** Paints the strips to walk along as a yellow band with a dark edge. */
+    private fun drawGaps() {
+        val points = gaps.found.points
+        if (points.isEmpty()) return
+        val wide = maxOf(0.2f * width / (2 * mapHalfWidth), width * 0.012f)
+        strips.use()
+        glUniformMatrix4fv(strips.u("uMatrix"), 1, false, mapMatrix, 0)
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
+        glEnableVertexAttribArray(0)
+        for (edge in listOf(true, false)) {
+            glUniform1f(strips.u("uSize"), if (edge) wide + width * 0.008f else wide)
+            if (edge) glUniform4f(strips.u("uColor"), 0.17f, 0.19f, 0.2f, 1f) else glUniform4f(strips.u("uColor"), 1f, 0.8f, 0.02f, 1f)
+            for (from in points.indices step lineBuffer.capacity()) {
+                val part = points.copyOfRange(from, min(points.size, from + lineBuffer.capacity()))
+                glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, lineBuffer.load(part))
+                glDrawArrays(GL_POINTS, 0, part.size / 2)
+            }
+        }
+        glDisableVertexAttribArray(0)
     }
 
     private fun drawLine(xz: FloatArray, n: Int, mode: Int, r: Float, g: Float, b: Float) {
@@ -649,7 +682,7 @@ class OrthoRenderer(
         lastStatus = now
         onStatus(Status(
             message, good, mosaic.coveredSquareMeters, frameCount, pins.size,
-            selected?.let(::describe),
+            selected?.let(::describe), gapCount,
         ))
     }
 
@@ -706,6 +739,19 @@ void main() {
   } else {
     outColor = r > 0.7 ? vec4(1.0) : vec4(0.79, 0.06, 0.37, 1.0);
   }
+}"""
+        const val STRIP_VERTEX = """#version 300 es
+layout(location = 0) in vec2 aPos;
+uniform mat4 uMatrix;
+uniform float uSize;
+void main() { gl_Position = uMatrix * vec4(aPos.x, 0.0, aPos.y, 1.0); gl_PointSize = uSize; }"""
+        const val STRIP = """#version 300 es
+precision mediump float;
+uniform vec4 uColor;
+out vec4 outColor;
+void main() {
+  if (length(gl_PointCoord - 0.5) > 0.5) discard;
+  outColor = uColor;
 }"""
         const val LINE = """#version 300 es
 precision mediump float;

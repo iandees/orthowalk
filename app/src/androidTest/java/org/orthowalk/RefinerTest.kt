@@ -106,4 +106,24 @@ class RefinerTest {
         GeoTiffExporter.export(store.tileKeys(), store::loadTile, after, File(out, "redo.tif"))
         Log.i("OrthoWalk", "redo: export ${SystemClock.elapsedRealtime() - t2} ms")
     }
+
+    /** Plays back the photos of `-e capture <folder name>` as if walking, and writes the strips left at the end. */
+    @Test fun findsGapsInCapture() {
+        val name = InstrumentationRegistry.getArguments().getString("capture")
+        assumeTrue(name != null)
+        val base = context.getExternalFilesDir(null)
+        val gaps = Gaps()
+        val counts = ArrayList<Int>(); val times = ArrayList<Long>()
+        for (f in SavedFrame.readAll(File(base, "captures/$name"))) {
+            val mesh = SurfaceMesh.build(f.shot, f.readDepth())
+            val t = SystemClock.elapsedRealtimeNanos()
+            gaps.add(f.shot, mesh)
+            times.add((SystemClock.elapsedRealtimeNanos() - t) / 1000)
+            counts.add(gaps.found.count)
+        }
+        Log.i("OrthoWalk", "gaps: ${counts.last()} at the end, ${gaps.found.points.size / 2} squares; median ${times.sorted()[times.size / 2]} us, last 20 average ${times.takeLast(20).average().toInt()} us, worst ${times.max()} us")
+        Log.i("OrthoWalk", "gaps: slowest photos ${times.withIndex().sortedByDescending { it.value }.take(5).map { "${it.index}: ${it.value / 1000} ms" }}")
+        Log.i("OrthoWalk", "gaps: every 40 photos ${counts.filterIndexed { i, _ -> i % 40 == 39 }}")
+        File(base, "gaps-$name.json").writeText(JSONArray(gaps.found.points.map { it.toDouble() }).toString())
+    }
 }

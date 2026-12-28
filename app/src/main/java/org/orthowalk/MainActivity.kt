@@ -80,6 +80,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
     private var pinCount = 0
     private var problem: String? = null
     private var problemSince = 0L
+    private var toldOfGaps = false
     private var shared: List<Uri> = emptyList()
     private var downX = 0f
     private var downY = 0f
@@ -373,6 +374,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             val name = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val s = CaptureStore(File(getExternalFilesDir(null), "captures/$name"))
             store = s
+            toldOfGaps = false
             surface.queueEvent { renderer.begin(s) }
         }
         renderer.recording = !renderer.recording
@@ -385,10 +387,23 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
     }
 
     private fun confirmFinish() {
-        AlertDialog.Builder(this).setTitle("Finish this capture?")
-            .setMessage("The map and pins are saved to Downloads. You can't add to this capture afterwards.")
-            .setPositiveButton("Finish") { _, _ -> finishCapture() }
-            .setNegativeButton("Keep going", null).show()
+        val gaps = renderer.gapCount
+        val dialog = AlertDialog.Builder(this)
+        if (gaps == 0) {
+            dialog.setTitle("Finish this capture?")
+                .setMessage("The map and pins are saved to Downloads. You can't add to this capture afterwards.")
+                .setPositiveButton("Finish") { _, _ -> finishCapture() }
+                .setNegativeButton("Keep going", null)
+        } else {
+            dialog.setTitle(if (gaps == 1) "Fill the gap first?" else "Fill $gaps gaps first?")
+                .setMessage(
+                    "The map may not line up along the yellow ${if (gaps == 1) "strip" else "strips"}, which few photos cover. " +
+                        "Walking along ${if (gaps == 1) "it" else "them"} while capturing should help. You can't add to this capture once it's finished."
+                )
+                .setPositiveButton("Keep walking") { _, _ -> if (!renderer.recording) toggleRecording() }
+                .setNegativeButton("Finish anyway") { _, _ -> finishCapture() }
+        }
+        dialog.show()
     }
 
     private fun shareFiles() {
@@ -627,7 +642,15 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
         if (store != null) {
             val photos = "${s.frames} ${if (s.frames == 1) "photo" else "photos"}"
             val pins = if (s.pins == 0) "" else ", ${s.pins} ${if (s.pins == 1) "pin" else "pins"}"
-            captureDeck.setProgress("%.0f m²".format(s.squareMeters), (if (renderer.recording) "" else "Paused, ") + photos + pins)
+            captureDeck.setProgress("%.0f m²".format(s.squareMeters), (if (renderer.recording) "" else "Paused, ") + photos + pins + when (s.gaps) {
+                0 -> ""
+                1 -> ", 1 gap"
+                else -> ", ${s.gaps} gaps"
+            })
+            if (s.gaps > 0 && !toldOfGaps) {
+                toldOfGaps = true
+                Toast.makeText(this, "Yellow strips are thinly covered. Walk along them so the map lines up.", Toast.LENGTH_LONG).show()
+            }
         } else if (banner.visibility == View.VISIBLE) {
             captureDeck.setProgress("Not ready yet", "See the message above")
         } else {
