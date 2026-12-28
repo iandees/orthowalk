@@ -63,6 +63,14 @@ then add `http://localhost:8000/{z}/{x}/{y}.png` as custom imagery.
 
 Pushing a tag such as `v0.2` makes GitHub Actions build a signed APK and publish it as a release.
 
+## Contributing
+
+Bug reports and pull requests are welcome. For stitching problems, include your phone model and a
+screenshot of the map. Check images and pins for anything private, including your location, before
+posting them.
+
+Much of this app was written with AI help (Claude Code).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
