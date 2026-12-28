@@ -54,7 +54,7 @@ then add `http://localhost:8000/{z}/{x}/{y}.png` as custom imagery.
   then redraw the map. A pin sighted again later counts too: moving it back onto its target tells
   the solver how far tracking drifted. A move made within 20 s, or of more than 1 m, does not.
 - Source photos, depth maps, camera poses and GPS logs are kept in
-  `Android/data/org.orthowalk/files/captures/<time>/` for reprocessing.
+  `Android/data/com.mapki.orthowalk/files/captures/<time>/` for reprocessing.
 
 ## Build
 

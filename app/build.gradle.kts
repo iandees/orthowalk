@@ -7,7 +7,7 @@ android {
     namespace = "org.orthowalk"
     compileSdk = 36
     defaultConfig {
-        applicationId = "org.orthowalk"
+        applicationId = "com.mapki.orthowalk"
         minSdk = 30
         targetSdk = 36
         versionCode = System.getenv("VERSION_CODE")?.toInt() ?: 1
