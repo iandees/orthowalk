@@ -94,7 +94,7 @@ class RefinerTest {
         assertNull(store.error)
         val t2 = SystemClock.elapsedRealtime()
         Log.i("OrthoWalk", "redo: ${frames.size} photos, ${refiner.matches} revisits matched, solve ${t1 - t0} ms, render ${t2 - t1} ms")
-        File(out, "moves.json").writeText(JSONArray(refiner.track.moves.map { JSONArray(listOf(it.dx, it.dz, it.turn, it.cx, it.cz)) }).toString())
+        File(out, "moves.json").writeText(JSONArray(refiner.track.moves.map { JSONArray(listOf(it.dx, it.dz, it.turn, it.cx, it.cz, it.tiltX, it.tiltZ, it.lift)) }).toString())
         val aligner = GeoAligner()
         File(dir, "gps.jsonl").forEachLine {
             val j = JSONObject(it)

@@ -76,10 +76,16 @@ class SavedFrame(val file: File, val t: Long, val shot: Shot, private val dir: F
 /**
  * Removes tracking drift once a capture is complete. ARCore's idea of where it is wanders by tens of
  * centimetres over a few minutes, so ground seen twice doesn't line up. This lays every photo flat,
- * matches the ones that overlap, and solves for a small move of each that makes them agree.
+ * matches the ones that overlap, and solves for a small move of each that makes them agree. It then
+ * does it again: with the photos nearly in place, far more of each one can be matched reliably.
  */
 class Refiner(private val frames: List<SavedFrame>) {
-    private class Flat(val points: FloatArray, val descriptors: Mat, val cells: Set<Long>, val cx: Double, val cz: Double)
+    /** [points] are ground points as x, z pairs; [original] are the same before the photo was moved. */
+    private class Flat(
+        val points: FloatArray, val original: FloatArray, val descriptors: Mat, val cells: Set<Long>, val cx: Double, val cz: Double,
+    )
+
+    val views = frames.map { View(it.shot) }
 
     lateinit var track: Track
         private set
@@ -95,21 +101,30 @@ class Refiner(private val frames: List<SavedFrame>) {
         Core.setNumThreads(1) // Parallel over photos instead.
         val pool = Executors.newFixedThreadPool((Runtime.getRuntime().availableProcessors() - 2).coerceIn(1, 5))
         try {
-            val flats = pool.map(frames.indices.toList(), { progress(70 * it / frames.size) }) { flatten(frames[it]) }
-            val pairs = pairs(flats)
-            val links = pool.map(pairs, { progress(70 + 30 * it / pairs.size) }) { (i, j) -> match(i, j, flats[i], flats[j]) }.filterNotNull()
-            flats.forEach { it.descriptors.release() }
-            matches = links.count { it.j - it.i > NEAR }
-            val marked = pins.flatMap { it.ties() }.mapNotNull { (a, b) -> tie(a, b) }
-            ties = marked.size
             val steps = DoubleArray(maxOf(frames.size - 1, 0)) { i ->
                 val a = frames[i].shot; val b = frames[i + 1].shot
                 sqrt(((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)).toDouble())
             }
-            track = Track(
-                LongArray(frames.size) { frames[it].t },
-                PoseGraph.solve(DoubleArray(frames.size) { flats[it].cx }, DoubleArray(frames.size) { flats[it].cz }, steps, links + marked)
-            )
+            val marked = pins.flatMap { it.ties() }.mapNotNull { (a, b) -> tie(a, b) }
+            ties = marked.size
+            var cx = DoubleArray(0); var cz = DoubleArray(0)
+            var moves: List<Move>? = null
+            for (pass in 0 until PASSES) {
+                fun step(part: Int) = progress((100 * pass + part) / PASSES)
+                val shots = frames.indices.map { i -> moves?.get(i)?.apply(frames[i].shot) ?: frames[i].shot }
+                val flats = pool.map(frames.indices.toList(), { step(60 * it / frames.size) }) { flatten(frames[it], shots[it]) }
+                val pairs = pairs(flats, close = pass > 0)
+                val links = pool.map(pairs, { step(60 + 35 * it / pairs.size) }) { (i, j) ->
+                    if (pass == 0) match(i, j, flats[i], flats[j]) else matchClosely(i, j, flats[i], flats[j])
+                }.filterNotNull()
+                flats.forEach { it.descriptors.release() }
+                if (pass == 0) {
+                    cx = DoubleArray(frames.size) { flats[it].cx }; cz = DoubleArray(frames.size) { flats[it].cz }
+                } else if (links.size < frames.size / 2) break // Not enough to improve on the first pass.
+                matches = links.count { it.j - it.i > NEAR }
+                moves = PoseGraph.solve(cx, cz, steps, links + marked, views)
+            }
+            track = Track(LongArray(frames.size) { frames[it].t }, moves!!)
         } finally {
             pool.shutdownNow()
         }
@@ -128,7 +143,7 @@ class Refiner(private val frames: List<SavedFrame>) {
             pool.shutdownNow()
         }
         val photos = frames.indices.map { i ->
-            Blender.Photo(shots[i], gains[i], { SurfaceMesh.build(shots[i], frames[i].readDepth()) }) { frames[i].image(it) }
+            Blender.Photo(shots[i], gains[i], { SurfaceMesh.build(shots[i], frames[i].readDepth(), frames[i].shot) }) { frames[i].image(it) }
         }
         offscreenGl { Blender(photos).draw(store) { progress(20 + 80 * it / 100) } }
     }
@@ -188,8 +203,7 @@ class Refiner(private val frames: List<SavedFrame>) {
     }
 
     /** Resamples a photo as seen from straight above, 1 cm per pixel, and finds its features. */
-    private fun flatten(frame: SavedFrame): Flat {
-        val s = frame.shot
+    private fun flatten(frame: SavedFrame, s: Shot): Flat {
         val x0 = Math.floor((s.x - REACH) * PX_PER_M).toInt(); val z0 = Math.floor((s.z - REACH) * PX_PER_M).toInt()
         val n = (2 * REACH * PX_PER_M).toInt()
         val r = s.rotation; val g = s.ground
@@ -241,16 +255,27 @@ class Refiner(private val frames: List<SavedFrame>) {
             val p = list[i / 2].pt
             ((if (i % 2 == 0) p.x + x0 else p.y + z0) + 0.5).toFloat() / PX_PER_M.toFloat()
         }
+        val original = if (s === frame.shot) points else FloatArray(points.size).also { out ->
+            for (i in list.indices) {
+                val p = list[i].pt; val w = h[6] * p.x + h[7] * p.y + h[8]
+                // Everything in the patch was well below the horizon, and still is before a small move.
+                val at = frame.shot.groundAt(((h[0] * p.x + h[1] * p.y + h[2]) / w).toFloat(), ((h[3] * p.x + h[4] * p.y + h[5]) / w).toFloat())
+                out[2 * i] = at?.get(0) ?: points[2 * i]; out[2 * i + 1] = at?.get(1) ?: points[2 * i + 1]
+            }
+        }
         listOf(photo, patch, mask, matrix, keys).forEach { it.release() }
         val centred = count > 0
         return Flat(
-            points, descriptors, cells,
+            points, original, descriptors, cells,
             if (centred) (sx / count + x0) * k else s.x.toDouble(), if (centred) (sz / count + z0) * k else s.z.toDouble()
         )
     }
 
-    /** Neighbours in time, plus revisits: pairs that overlap but were taken a while apart. */
-    private fun pairs(flats: List<Flat>): List<Pair<Int, Int>> {
+    /**
+     * Neighbours in time, plus revisits: pairs that overlap but were taken a while apart. Once photos
+     * are [close] to their places, any overlap will do.
+     */
+    private fun pairs(flats: List<Flat>, close: Boolean): List<Pair<Int, Int>> {
         val out = ArrayList<Pair<Int, Int>>()
         val random = Random(1)
         for (i in flats.indices) {
@@ -262,7 +287,7 @@ class Refiner(private val frames: List<SavedFrame>) {
             }
             for (j in i + 1..minOf(i + NEAR, flats.lastIndex)) if (overlaps(j)) out.add(i to j)
             out.addAll(
-                (i + NEAR + 1..flats.lastIndex).filter { frames[it].t - frames[i].t > REVISIT_NANOS && overlaps(it) }
+                (i + NEAR + 1..flats.lastIndex).filter { (close || frames[it].t - frames[i].t > REVISIT_NANOS) && overlaps(it) }
                     .shuffled(random).take(MAX_REVISITS).map { i to it }
             )
         }
@@ -307,6 +332,58 @@ class Refiner(private val frames: List<SavedFrame>) {
         }
     }
 
+    /** As [match], for photos already within a few centimetres: only looks right around each feature. */
+    private fun matchClosely(i: Int, j: Int, a: Flat, b: Flat): PoseGraph.Link? {
+        val na = a.points.size / 2; val nb = b.points.size / 2
+        if (na < 20 || nb < 20) return null
+        val da = ByteArray(na * 128).also { a.descriptors.get(0, 0, it) }
+        val db = ByteArray(nb * 128).also { b.descriptors.get(0, 0, it) }
+        val grid = HashMap<Long, ArrayList<Int>>()
+        fun square(v: Float) = Math.floorDiv((v * 1000).toInt(), (CLOSE * 1000).toInt())
+        for (q in 0 until nb) grid.getOrPut(cell(square(b.points[2 * q]), square(b.points[2 * q + 1]))) { ArrayList() }.add(q)
+        val best = IntArray(na) { -1 }
+        val claimed = IntArray(nb) { -1 }; val claim = IntArray(nb) { Int.MAX_VALUE }
+        for (p in 0 until na) {
+            val x = a.points[2 * p]; val z = a.points[2 * p + 1]
+            var first = Int.MAX_VALUE; var second = Int.MAX_VALUE; var at = -1
+            for (gx in square(x) - 1..square(x) + 1) for (gz in square(z) - 1..square(z) + 1) for (q in grid[cell(gx, gz)] ?: continue) {
+                if (hypot(b.points[2 * q] - x, b.points[2 * q + 1] - z) > CLOSE) continue
+                var d = 0
+                for (k in 0 until 128) {
+                    val e = (da[p * 128 + k].toInt() and 255) - (db[q * 128 + k].toInt() and 255)
+                    d += e * e
+                }
+                if (d < first) { second = first; first = d; at = q } else if (d < second) second = d
+                if (d < claim[q]) { claim[q] = d; claimed[q] = p }
+            }
+            if (at >= 0 && first < MAX_DISTANCE && first < CLOSE_RATIO * CLOSE_RATIO * second) best[p] = at
+        }
+        val good = (0 until na).filter { best[it] >= 0 && claimed[best[it]] == it }
+        if (good.size < MIN_INLIERS) return null
+        fun cv(f: Flat, index: (Int) -> Int) = MatOfPoint2f(*Array(good.size) {
+            val k = 2 * index(good[it])
+            Point((f.points[k] - a.cx) * PX_PER_M, (f.points[k + 1] - a.cz) * PX_PER_M)
+        })
+        val from = cv(a) { it }; val to = cv(b) { best[it] }; val inliers = Mat()
+        // A tilted photo of flat ground differs by a full homography.
+        val h = Calib3d.findHomography(from, to, Calib3d.RANSAC, 1.5, inliers, 2000, 0.99)
+        try {
+            if (h.empty()) return null
+            val keep = good.indices.filter { inliers.get(it, 0)[0] != 0.0 }.map { good[it] }
+            if (keep.size < MIN_INLIERS || keep.size < 0.35 * good.size) return null
+            val xs = keep.map { a.points[2 * it] }; val zs = keep.map { a.points[2 * it + 1] }
+            if (maxOf(xs.max() - xs.min(), zs.max() - zs.min()) < 0.4f) return null
+            val use = keep.shuffled(Random(i * 31 + j)).take(25)
+            return PoseGraph.Link(
+                i, j,
+                DoubleArray(2 * use.size) { a.original[2 * use[it / 2] + it % 2].toDouble() },
+                DoubleArray(2 * use.size) { b.original[2 * best[use[it / 2]] + it % 2].toDouble() },
+            )
+        } finally {
+            listOf(from, to, inliers, h).forEach { it.release() }
+        }
+    }
+
     private companion object {
         const val PX_PER_M = 100.0
         const val REACH = 2.6 // metres either side of the camera
@@ -319,6 +396,12 @@ class Refiner(private val frames: List<SavedFrame>) {
         const val MAX_REVISITS = 12
         const val MAX_SHIFT = 1.5f
         const val MIN_INLIERS = 12
+        const val PASSES = 2
+        /** How far off, in metres, a feature may be after the first pass. */
+        const val CLOSE = 0.1f
+        const val CLOSE_RATIO = 0.85f
+        /** Squared distance between SIFT descriptors, whose length is about 512. */
+        const val MAX_DISTANCE = 330 * 330
         /** Two sides of a trunk or post are not quite the same point. */
         const val TIE_FLOOR = 0.05f
 

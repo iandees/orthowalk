@@ -101,4 +101,68 @@ class PoseGraphTest {
         val apart = moves[99].z(0.0, 1.5) - moves[0].z(0.0, 1.0)
         assertTrue("still $apart apart", kotlin.math.abs(apart) < 0.25)
     }
+
+    private fun tippedShot() = Shot(
+        floatArrayOf(1f, 0f, 0f, 0f, 0.6f, -0.8f, 0f, 0.8f, 0.6f), 2f, 1.5f, 1f, 1000f, 1000f, 500f, 500f, 1000f, 1000f,
+        FloatArray(3), FloatArray(3), Plane(0.05f, -0.03f, 0.1f)
+    )
+
+    @Test fun tippingAShotMovesWhatItSees() {
+        val shot = tippedShot()
+        val move = Move(0.3, -0.2, 0.1, 2.5, 0.0, 0.02, -0.015, 0.05)
+        for ((u, v) in listOf(500f to 500f, 620f to 400f, 100f to 900f)) {
+            val before = shot.groundAt(u, v)!!; val after = move.apply(shot).groundAt(u, v)!!
+            val want = move.ground(View(shot), before[0].toDouble(), before[1].toDouble())
+            assertEquals(want[0], after[0].toDouble(), 1e-4)
+            assertEquals(want[1], after[1].toDouble(), 1e-4)
+        }
+    }
+
+    @Test fun aPinOnTheGroundStaysOnWhatItMarked() {
+        val shot = tippedShot()
+        val move = Move(0.3, -0.2, 0.1, 2.5, 0.0, 0.02, -0.015, 0.05)
+        val at = shot.groundAt(620f, 400f)!!
+        val d = floatArrayOf(at[0] - shot.x, shot.ground.y(at[0], at[1]) - shot.y, at[1] - shot.z)
+        val range = kotlin.math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+        val look = Sighting(floatArrayOf(shot.x, shot.y, shot.z), FloatArray(3) { d[it] / range }, range, 0.05f)
+        val moved = move.apply(look, View(shot))
+        val want = move.apply(shot).groundAt(620f, 400f)!!
+        assertEquals(want[0], moved.x, 1e-3f)
+        assertEquals(want[1], moved.z, 1e-3f)
+    }
+
+    /** Photos with a wrong idea of level and height, which no amount of sliding and turning can line up. */
+    @Test fun undoesTiltAndHeightErrors() {
+        val n = 40
+        val random = Random(4)
+        val views = List(n) { View(0.35 * (it % 20), 1.4, if (it < 20) 0.0 else 0.8, 0.0, 0.0, 0.0) }
+        // What each photo gets wrong: applying this to a true ground point gives where the photo puts it.
+        val wrong = List(n) {
+            Move(0.0, 0.0, 0.0, views[it].x, views[it].z,
+                random.nextDouble(-.02, .02), random.nextDouble(-.02, .02), random.nextDouble(-.04, .04))
+        }
+        fun seen(i: Int, x: Double, z: Double) = wrong[i].ground(views[i], x, z)
+        val links = ArrayList<PoseGraph.Link>()
+        for (i in 0 until n) for (j in i + 1 until n) {
+            if (hypot(views[i].x - views[j].x, views[i].z - views[j].z) > 1.2) continue
+            val a = DoubleArray(40); val b = DoubleArray(40)
+            for (k in 0 until 40 step 2) {
+                val x = (views[i].x + views[j].x) / 2 + random.nextDouble(-1.0, 1.0); val z = random.nextDouble(-0.8, 1.6)
+                seen(i, x, z).copyInto(a, k); seen(j, x, z).copyInto(b, k)
+            }
+            links.add(PoseGraph.Link(i, j, a, b))
+        }
+        val cx = DoubleArray(n) { views[it].x }; val cz = DoubleArray(n) { views[it].z }
+        val steps = DoubleArray(n - 1) { hypot(cx[it + 1] - cx[it], cz[it + 1] - cz[it]) }
+        fun worst(moves: List<Move>, tilts: Boolean) = links.maxOf { l ->
+            fun at(i: Int, p: DoubleArray, k: Int) =
+                if (tilts) moves[i].ground(views[i], p[k], p[k + 1]) else doubleArrayOf(moves[i].x(p[k], p[k + 1]), moves[i].z(p[k], p[k + 1]))
+            l.a.indices.step(2).maxOf { k -> val p = at(l.i, l.a, k); val q = at(l.j, l.b, k); hypot(p[0] - q[0], p[1] - q[1]) }
+        }
+        val flat = worst(PoseGraph.solve(cx, cz, steps, links), false)
+        val tipped = worst(PoseGraph.solve(cx, cz, steps, links, views), true)
+        assertTrue("sliding only: $flat", flat > 0.05)
+        // Not zero: the solver prefers small corrections, so that false matches cannot tip photos over.
+        assertTrue("with tilt: $tipped", tipped < 0.02)
+    }
 }

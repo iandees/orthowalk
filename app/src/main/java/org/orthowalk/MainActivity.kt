@@ -443,7 +443,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             val track = refiner.track
             File(s.dir, "refined.json").writeText(
                 JSONObject().put("matches", refiner.matches).put("pin_ties", refiner.ties).put("moves", JSONArray(track.moves.map {
-                    JSONArray(listOf(it.dx, it.dz, it.turn, it.cx, it.cz))
+                    JSONArray(listOf(it.dx, it.dz, it.turn, it.cx, it.cz, it.tiltX, it.tiltZ, it.lift))
                 })).toString()
             )
             val tiles = CaptureStore(dir)
@@ -451,10 +451,7 @@ class MainActivity : Activity(), SensorEventListener, LocationListener {
             tiles.close()
             tiles.error?.let { error(it) }
             Refined(tiles, aligner.corrected(track), pins.map { pin ->
-                pin.map { look ->
-                    val move = if (look.onMap) track.moves[refiner.photoOf(look)] else track.at(look.t)
-                    move.apply(look)
-                }
+                pin.map { look -> refiner.photoOf(look).let { track.moves[it].apply(look, refiner.views[it]) } }
             })
         } catch (e: Throwable) { // Including running out of memory: the live map must still be exported.
             Log.e("OrthoWalk", "Could not line up the photos", e)

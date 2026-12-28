@@ -50,13 +50,17 @@ class SurfaceMesh(val vertices: FloatArray, val indices: IntArray, val indexCoun
         /** Faces steeper than ~70 degrees are object sides or smoothed depth edges, not ortho content. */
         private const val MIN_UP = 0.35f
 
-        /** With no [depth], assumes everything lies on the ground plane. */
-        fun build(shot: Shot, depth: DepthMap?): SurfaceMesh {
+        /**
+         * With no [depth], assumes everything lies on the ground plane. [original] is the shot as it was
+         * before any correction: the ground was fitted to depth from there, so that is where to judge
+         * what stands above it.
+         */
+        fun build(shot: Shot, depth: DepthMap?, original: Shot = shot): SurfaceMesh {
             val cols = depth?.width ?: FLAT_COLS
             val rows = depth?.height ?: FLAT_ROWS
             val vertices = FloatArray(cols * rows * 3)
             val range = FloatArray(cols * rows) // 0 = unusable
-            val dir = FloatArray(3)
+            val dir = FloatArray(3); val was = FloatArray(3)
             for (row in 0 until rows) for (col in 0 until cols) {
                 val i = row * cols + col
                 val s = col + 0.5f; val t = row + 0.5f
@@ -74,13 +78,15 @@ class SurfaceMesh(val vertices: FloatArray, val indices: IntArray, val indexCoun
                 if (depth != null) {
                     val measured = (depth.mm[i].toInt() and 0xFFFF) / 1000f
                     if (measured < 0.15f) continue
+                    original.ray(u, v, was)
+                    val expected = original.groundDepth(was) ?: continue
                     val height = abs(
-                        shot.y + measured * dir[1] - shot.ground.y(shot.x + measured * dir[0], shot.z + measured * dir[2])
+                        original.y + measured * was[1] - original.ground.y(original.x + measured * was[0], original.z + measured * was[2])
                     )
                     // Snap to the plane within depth noise, easing off so surfaces don't tear. On a Pixel 10 Pro
                     // the typical floor error was 2 cm up to 2 m away, but 4 cm at 2-2.5 m and 8 cm at 3 m.
                     val noise = maxOf(0.06f, 0.02f * measured * measured)
-                    d += ((height - noise) / noise).coerceIn(0f, 1f) * (measured - onGround)
+                    d += ((height - noise) / noise).coerceIn(0f, 1f) * (measured - expected)
                 }
                 range[i] = d
                 vertices[3 * i] = shot.x + d * dir[0]
